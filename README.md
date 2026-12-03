@@ -122,7 +122,7 @@ Barabot does not start without this file; `run --check` prints `mcp=<url>`. OAut
 
 ## Mini App
 
-The bot's menu button opens a Telegram Mini App at `<PUBLIC_URL>/app/` with the user's subscriptions and the status of each chat. It is read-only: its "Add subscription" button opens the chat with the bot and starts `/addsub`. The [web server](#web-server) serves it, so it needs no setup of its own; barabot sets the menu button on every start. The page identifies the user by Telegram's `initData`, checked with the bot token. The code is in [barabot/domains/miniapp](barabot/domains/miniapp).
+The bot's menu button opens a Telegram Mini App at `<PUBLIC_URL>/app/` with the user's subscriptions and the status of each chat. Each subscription has a "Remove subscription" button, which asks for confirmation first. Adding happens in the chat: the "Add subscription" button opens the chat with the bot and starts `/addsub`. The [web server](#web-server) serves it, so it needs no setup of its own; barabot sets the menu button on every start. The page identifies the user by Telegram's `initData`, checked with the bot token. The code is in [barabot/domains/miniapp](barabot/domains/miniapp).
 
 ## Deploy
 

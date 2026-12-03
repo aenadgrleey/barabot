@@ -1,4 +1,4 @@
-"""The Mini App: initData checks, the read-only subscriptions API, and its place next to the MCP connector."""
+"""The Mini App: initData checks, the subscriptions API, and its place next to the MCP connector."""
 
 import json
 import time
@@ -89,6 +89,31 @@ def test_lists_only_the_users_own_subscriptions(client, db):
     ]
     assert body["notifications_blocked"] is False
     assert body["bot_link"] == "https://t.me/barabot_test_bot"
+
+
+def test_removes_only_the_users_own_subscription(client, db):
+    mine = subscriptions.add(db, user_id=USER_ID, author="a", query="mine", chats=["@flats"])
+    theirs = subscriptions.add(db, user_id=999, author="b", query="theirs", chats=["@bikes"])
+    auth = {"Authorization": "tma " + make_init_data()}
+
+    assert client.delete(f"/api/subscriptions/{mine}").status_code == 401
+    assert client.delete(f"/api/subscriptions/{theirs}", headers=auth).status_code == 404
+    assert client.delete(f"/api/subscriptions/{mine}", headers=auth).status_code == 204
+    assert client.delete(f"/api/subscriptions/{mine}", headers=auth).status_code == 404
+
+    assert client.get("/api/subscriptions", headers=auth).json()["subscriptions"] == []
+    assert [row.query for row in subscriptions.list_all(db, user_id=999, active_only=True)] == ["theirs"]
+
+
+def test_a_removed_subscription_no_longer_opens_its_chat_photos(client, db):
+    sub = subscriptions.add(db, user_id=USER_ID, author="a", query="q", chats=["@flats"])
+    _give_photo(db, "flats", "11.jpg")
+    auth = {"Authorization": "tma " + make_init_data()}
+    assert client.get("/api/photos/11.jpg", headers=auth).status_code == 200
+
+    client.delete(f"/api/subscriptions/{sub}", headers=auth)
+
+    assert client.get("/api/photos/11.jpg", headers=auth).status_code == 404
 
 
 def _give_photo(db, value, name):
