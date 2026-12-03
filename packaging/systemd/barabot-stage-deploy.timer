@@ -1,0 +1,13 @@
+# Checks the stage branch every minute; a push to stage is live within about a minute.
+#   systemctl list-timers barabot-stage-deploy           when it runs next
+#   systemctl disable --now barabot-stage-deploy.timer   turn auto-deploy off
+[Unit]
+Description=barabot stage: check the stage branch every minute
+
+[Timer]
+OnBootSec=2min
+OnUnitInactiveSec=1min
+AccuracySec=10s
+
+[Install]
+WantedBy=timers.target

@@ -111,7 +111,7 @@ def _file_value(name: str, file: str, readme: str) -> str:
     return value
 
 
-def _web() -> WebConfig:
+def _web(environment: DeployEnvironment) -> WebConfig:
     old = [name for name in ("MCP_PUBLIC_URL", "MCP_PORT") if os.getenv(name)]
     if old and not (os.getenv("PUBLIC_URL") and os.getenv("WEB_PORT")):
         raise RuntimeError(
@@ -121,8 +121,9 @@ def _web() -> WebConfig:
     public_url = _file_value("PUBLIC_URL", "web.env", "Web server").rstrip("/")
     if not public_url.startswith("https://"):
         raise RuntimeError("PUBLIC_URL must be an https:// URL")
-    # Claude connects from Anthropic's servers and refuses a URL that names a port.
-    if re.search(r":\d*$", urlsplit(public_url).netloc):
+    # Claude connects from Anthropic's servers and refuses a URL that names a port. Port 443 belongs
+    # to prod, so a develop installation such as stage may name one and live without claude.ai.
+    if environment is DeployEnvironment.prod and re.search(r":\d*$", urlsplit(public_url).netloc):
         raise RuntimeError(
             f"PUBLIC_URL must not name a port, got {public_url!r}. "
             "Claude only connects to the standard HTTPS port 443; publish the server there."
@@ -131,6 +132,23 @@ def _web() -> WebConfig:
     if not raw_port.isdigit() or not 0 < int(raw_port) < 65536:
         raise RuntimeError(f"WEB_PORT must be a TCP port number, got {raw_port!r}")
     return WebConfig(public_url=public_url, port=int(raw_port))
+
+
+def _mirror(environment: DeployEnvironment) -> Path | None:
+    """MIRROR_FROM: the root of another installation whose listings this one reads instead of Telegram."""
+    raw = os.getenv("MIRROR_FROM", "").strip()
+    if not raw:
+        return None
+    if environment is not DeployEnvironment.develop:
+        raise RuntimeError("MIRROR_FROM is for develop installations such as stage; prod reads Telegram")
+    root = Path(raw)
+    if not root.is_absolute():
+        raise RuntimeError(f"MIRROR_FROM must be an absolute path, got {raw!r}")
+    if not (root / "data" / "barabot.sqlite").is_file():
+        raise RuntimeError(f"MIRROR_FROM has no barabot database: {root / 'data' / 'barabot.sqlite'}")
+    if root.resolve() == PROJECT_ROOT.resolve():
+        raise RuntimeError("MIRROR_FROM must name another installation, not this one")
+    return root
 
 
 def _mcp() -> McpConfig:
@@ -168,6 +186,8 @@ class Config:
     web: WebConfig
     mcp: McpConfig
     drafter: DrafterConfig
+    # MIRROR_FROM: root of the installation whose database the mirror scraper reads; None reads Telegram
+    mirror_from: Path | None = None
 
     scraper_session_path: Path = field(default_factory=lambda: PROJECT_ROOT / "config" / "scraper.session")
     bot_session_path: Path = field(default_factory=lambda: PROJECT_ROOT / "config" / "bot.session")
@@ -242,7 +262,8 @@ def load() -> Config:
         decider=_decider(),
         budget_usd=_budget_usd(),
         stats_interval_minutes=_non_negative(_int("STATS_INTERVAL_MINUTES", 60), "STATS_INTERVAL_MINUTES"),
-        web=_web(),
+        web=_web(environment),
         mcp=_mcp(),
         drafter=_drafter(),
+        mirror_from=_mirror(environment),
     )

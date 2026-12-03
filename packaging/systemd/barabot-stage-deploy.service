@@ -1,0 +1,11 @@
+# Deploy origin/stage if it moved (run by barabot-stage-deploy.timer).
+# Installed and kept up to date by barabot-stage-deploy itself; logs: journalctl -u barabot-stage-deploy
+[Unit]
+Description=barabot stage: deploy origin/stage if it changed
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/opt/barabot-stage/packaging/deploy.sh --auto
+TimeoutStartSec=10min

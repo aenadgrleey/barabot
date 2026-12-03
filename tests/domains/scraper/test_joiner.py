@@ -306,7 +306,7 @@ def test_folder_without_channels_fails(db, caplog):
 
 def test_service_joins_until_stopped(db):
     subscriptions.add(db, user_id=USER, author="a", query="q", chats=["@flats"])
-    joiner = JoinerService(db, FakeClient(), db.parent / "photos")
+    joiner = JoinerService(ChatJoiner(db, FakeClient(), db.parent / "photos"))
 
     async def scenario():
         await joiner.start()

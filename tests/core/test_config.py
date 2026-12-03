@@ -28,6 +28,7 @@ _ENV_VARS = (
     "TELEGRAM_LOGIN_CLIENT_ID",
     "TELEGRAM_LOGIN_CLIENT_SECRET",
     "OPENROUTER_API_KEY",
+    "MIRROR_FROM",
 )
 
 
@@ -252,4 +253,32 @@ def test_the_old_mcp_names_ask_for_web_env(monkeypatch: pytest.MonkeyPatch) -> N
     monkeypatch.setenv("MCP_PUBLIC_URL", "https://barabot.example")
     monkeypatch.setenv("MCP_PORT", "8765")
     with pytest.raises(RuntimeError, match="MCP_PUBLIC_URL and MCP_PORT moved.*config/web.env"):
+        config.load()
+
+
+def test_a_develop_installation_may_name_a_port(monkeypatch: pytest.MonkeyPatch) -> None:
+    config, _ = _import_config(monkeypatch)
+    _set_valid_environment(monkeypatch, "develop")
+    monkeypatch.setenv("PUBLIC_URL", "https://barabot.example:8443")
+    assert config.load().web.public_url == "https://barabot.example:8443"
+
+
+def test_mirror_from_reads_another_installation_in_develop_only(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    config, _ = _import_config(monkeypatch)
+    _set_valid_environment(monkeypatch, "develop")
+    assert config.load().mirror_from is None
+    monkeypatch.setenv("MIRROR_FROM", str(tmp_path))
+    with pytest.raises(RuntimeError, match="MIRROR_FROM has no barabot database"):
+        config.load()
+    (tmp_path / "data").mkdir()
+    (tmp_path / "data" / "barabot.sqlite").touch()
+    assert config.load().mirror_from == tmp_path
+    monkeypatch.setenv("MIRROR_FROM", "relative/path")
+    with pytest.raises(RuntimeError, match="absolute path"):
+        config.load()
+    monkeypatch.setenv("MIRROR_FROM", str(tmp_path))
+    monkeypatch.setenv("BARABOT_ENV", "prod")
+    with pytest.raises(RuntimeError, match="MIRROR_FROM is for develop"):
         config.load()

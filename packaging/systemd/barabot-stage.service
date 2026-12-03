@@ -1,0 +1,41 @@
+# barabot stage: the debug bot, reading listings from prod's database instead of Telegram.
+#
+# Code:   /opt/barabot-stage (git work tree on the stage branch, venv in /opt/barabot-stage/.venv)
+# Config: /opt/barabot-stage/config/  .env with BARABOT_ENV=develop and MIRROR_FROM=/opt/barabot
+# State:  /opt/barabot-stage/data/    its own SQLite, lock, pid
+#
+# Installed and kept up to date by barabot-stage-deploy. Logs: journalctl -u barabot-stage -f
+
+[Unit]
+Description=barabot stage (debug bot, mirrors prod's listings)
+After=network-online.target barabot.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=root
+SyslogIdentifier=barabot-stage
+Environment=PYTHONUNBUFFERED=1
+WorkingDirectory=/opt/barabot-stage
+ExecStartPre=/opt/barabot-stage/.venv/bin/python -m barabot run --check
+ExecStart=/opt/barabot-stage/.venv/bin/python -m barabot run
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=15
+UMask=0077
+
+# The box has under 1 GB of RAM. Under pressure stage is squeezed and killed before prod.
+MemoryHigh=250M
+MemoryMax=400M
+OOMScoreAdjust=500
+
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=tmpfs
+# Prod's data directory is writable only because SQLite keeps the read locks of a WAL database
+# in its -shm file; barabot opens prod's database with mode=ro and only copies files out of it.
+ReadWritePaths=/opt/barabot-stage/config /opt/barabot-stage/data /opt/barabot/data
+
+[Install]
+WantedBy=multi-user.target
