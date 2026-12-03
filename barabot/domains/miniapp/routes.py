@@ -11,7 +11,8 @@ about. Inside the app:
 
 The page sends Telegram's initData with every request; `init_data.verify`
 turns it into the user ID, so there are no sessions or tokens to store.
-Adding and changing subscriptions stays in the chat with the bot.
+Adding a subscription happens in the chat with the bot: the page's button opens
+it with `?start=addsub`, which starts /addsub.
 """
 
 from __future__ import annotations

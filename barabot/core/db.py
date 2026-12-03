@@ -5,8 +5,10 @@ domain tables: `messages` written by the scraper, `listings` whose `rev`
 the scraper bumps and whose content and `version` processing writes,
 `subscriptions` with their `chats` written by the bot, and `matches`, the
 decision processing makes for every listing version and subscription,
-and `deliveries`, what the bot has shown each user. `jev_usage` logs every
-decision-model request, Jev or SubQ, and `spend` charges it to users. The `oauth_*` tables
+and `deliveries`, what the bot has shown each user. `drafts` holds the
+subscription a user is adding in the bot. `jev_usage` logs every
+decision-model request, Jev or SubQ, `draft_usage` every request that
+drafts a subscription, and `spend` charges both to users. The `oauth_*` tables
 belong to the MCP connector. A `chats` row named by a folder link becomes
 `expanded`; the chats extracted from it are rows with `parent_id` set.
 
@@ -215,10 +217,41 @@ CREATE TABLE IF NOT EXISTS jev_usage (
     output_tokens INTEGER NOT NULL
 );
 
+-- One row per request to the model that drafts a subscription from /addsub.
+-- nano_usd is what the model's provider reported for the request.
+CREATE TABLE IF NOT EXISTS draft_usage (
+    id            INTEGER PRIMARY KEY,
+    at            TEXT    NOT NULL DEFAULT (datetime('now')),
+    user_id       INTEGER NOT NULL,
+    model         TEXT    NOT NULL,
+    input_tokens  INTEGER NOT NULL,
+    output_tokens INTEGER NOT NULL,
+    nano_usd      INTEGER NOT NULL
+);
+
+-- A subscription the user is putting together with /addsub, one per user,
+-- see barabot/domains/bot/drafts.py.
+--   stage            describe | proposed | chats
+--   dialog           JSON turns since the last proposal: a question and its answer
+--   chats            JSON list of chat references, as str(ChatRef)
+--   keyboard_msg_id  the one bot message whose buttons still act on the draft
+CREATE TABLE IF NOT EXISTS drafts (
+    user_id         INTEGER PRIMARY KEY,
+    stage           TEXT    NOT NULL CHECK (stage IN ('describe', 'proposed', 'chats')),
+    author          TEXT,
+    author_not      TEXT,
+    query           TEXT,
+    dialog          TEXT    NOT NULL DEFAULT '[]',
+    chats           TEXT    NOT NULL DEFAULT '[]',
+    keyboard_msg_id INTEGER,
+    updated_at      TEXT    NOT NULL DEFAULT (datetime('now'))
+);
+
 -- Spend ledger, see barabot/domains/budget. One row per paid request and
 -- subscription it served, append-only.
---   source      what was paid for: 'jev' or 'subq' (request_id is jev_usage.id)
---   user_id     the subscription's user; NULL for spend from before the ledger
+--   source      what was paid for: 'jev' or 'subq' (request_id is jev_usage.id),
+--               or 'draft' (request_id is draft_usage.id, subscription_id NULL)
+--   user_id     who it was spent on; NULL for spend from before the ledger
 --   nano_usd    the share in 1e-9 USD, priced when the row was written
 CREATE TABLE IF NOT EXISTS spend (
     id              INTEGER PRIMARY KEY,

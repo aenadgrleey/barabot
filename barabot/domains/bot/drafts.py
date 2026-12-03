@@ -1,0 +1,145 @@
+"""The subscription a user is adding with /addsub, one per user, in `drafts`.
+
+A draft goes through three stages:
+
+    describe   the user describes what they want; nothing proposed yet
+    proposed   the model proposed author, author_not and query; the user
+               confirms them or sends a change
+    chats      the texts are confirmed; the user picks the chats
+
+`dialog` keeps the turns since the last proposal, so an answer to the
+model's question reaches the model together with that question. It holds
+at most `MAX_DIALOG` turns and is cleared by every proposal, so what the
+model sees stays small however long the user keeps refining. A draft not
+touched for `MAX_AGE_HOURS` is gone: the next text is not a refinement of
+something the user forgot about.
+
+Only the message in `keyboard_msg_id` has buttons that act on the draft.
+Blocking; call through `asyncio.to_thread` from async code.
+"""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Literal
+
+from barabot.core.chats import ChatRef, ChatStatus, ref_from_row
+from barabot.core.db import connect, transaction
+
+Stage = Literal["describe", "proposed", "chats"]
+Role = Literal["user", "assistant"]
+
+MAX_AGE_HOURS = 24
+MAX_DIALOG = 4  # two questions and their answers
+RECENT_CHATS = 8
+
+
+@dataclass(frozen=True)
+class Turn:
+    role: Role  # assistant: a question the model asked
+    text: str
+
+
+@dataclass(frozen=True)
+class Draft:
+    user_id: int
+    stage: Stage
+    author: str | None = None
+    author_not: str | None = None
+    query: str | None = None
+    dialog: tuple[Turn, ...] = ()
+    chats: tuple[str, ...] = ()  # str(ChatRef), in the order the user added them
+    keyboard_msg_id: int | None = None
+
+
+@dataclass(frozen=True)
+class RecentChat:
+    """A chat the user named for an earlier subscription, offered as a button."""
+
+    id: int  # chats.id, small enough for callback data
+    ref: ChatRef
+    title: str | None
+
+    @property
+    def label(self) -> str:
+        return self.title or str(self.ref)
+
+
+def get(db_path: Path, user_id: int) -> Draft | None:
+    """The user's draft, or None when there is none or it is older than MAX_AGE_HOURS."""
+    conn = connect(db_path)
+    try:
+        row = conn.execute(
+            "SELECT * FROM drafts WHERE user_id = ? AND updated_at >= datetime('now', ?)",
+            (user_id, f"-{MAX_AGE_HOURS} hours"),
+        ).fetchone()
+    finally:
+        conn.close()
+    if row is None:
+        return None
+    return Draft(
+        user_id=row["user_id"],
+        stage=row["stage"],
+        author=row["author"],
+        author_not=row["author_not"],
+        query=row["query"],
+        dialog=tuple(Turn(turn["role"], turn["text"]) for turn in json.loads(row["dialog"])),
+        chats=tuple(json.loads(row["chats"])),
+        keyboard_msg_id=row["keyboard_msg_id"],
+    )
+
+
+def save(db_path: Path, draft: Draft) -> None:
+    """Write the draft, replacing the user's previous one. The dialog keeps its last MAX_DIALOG turns."""
+    dialog = [{"role": turn.role, "text": turn.text} for turn in draft.dialog[-MAX_DIALOG:]]
+    conn = connect(db_path)
+    try:
+        with transaction(conn):
+            conn.execute(
+                "INSERT OR REPLACE INTO drafts "
+                "(user_id, stage, author, author_not, query, dialog, chats, keyboard_msg_id, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))",
+                (
+                    draft.user_id,
+                    draft.stage,
+                    draft.author,
+                    draft.author_not,
+                    draft.query,
+                    json.dumps(dialog, ensure_ascii=False),
+                    json.dumps(list(draft.chats), ensure_ascii=False),
+                    draft.keyboard_msg_id,
+                ),
+            )
+    finally:
+        conn.close()
+
+
+def delete(db_path: Path, user_id: int) -> None:
+    conn = connect(db_path)
+    try:
+        with transaction(conn):
+            conn.execute("DELETE FROM drafts WHERE user_id = ?", (user_id,))
+    finally:
+        conn.close()
+
+
+def recent_chats(db_path: Path, user_id: int, limit: int = RECENT_CHATS) -> list[RecentChat]:
+    """Chats the user named in their subscriptions, removed ones included, newest subscription first.
+
+    Chats extracted from a folder are left out: the folder itself is offered.
+    Failed chats are left out: picking one again would not help.
+    """
+    conn = connect(db_path)
+    try:
+        rows = conn.execute(
+            "SELECT c.id, c.kind, c.value, c.title, max(s.id) AS latest FROM chats c "
+            "JOIN subscription_chats sc ON sc.chat = c.id JOIN subscriptions s ON s.id = sc.subscription_id "
+            "WHERE s.user_id = ? AND c.parent_id IS NULL AND c.status != ? "
+            "GROUP BY c.id ORDER BY latest DESC, c.id LIMIT ?",
+            (user_id, ChatStatus.FAILED.value, limit),
+        ).fetchall()
+    finally:
+        conn.close()
+    return [RecentChat(row["id"], ref_from_row(row["kind"], row["value"]), row["title"]) for row in rows]

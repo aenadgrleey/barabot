@@ -92,6 +92,18 @@ def _decider() -> DeciderConfig:
     return DeciderConfig(name=name, api_key=_required(DECIDER_KEYS[name]), model=model)
 
 
+@dataclass(frozen=True)
+class DrafterConfig:
+    """The model that turns a /addsub request into subscription texts, from config/drafter.env. Required."""
+
+    name: str  # DRAFTER: the provider, "openrouter" (the default)
+    model: str | None  # DRAFTER_MODEL: the model on that provider; None is the provider's default
+    api_key: str  # OPENROUTER_API_KEY for openrouter
+
+
+DRAFTER_KEYS = {"openrouter": "OPENROUTER_API_KEY"}
+
+
 def _file_value(name: str, file: str, readme: str) -> str:
     value = os.getenv(name, "").strip()
     if not value:
@@ -128,6 +140,17 @@ def _mcp() -> McpConfig:
     )
 
 
+def _drafter() -> DrafterConfig:
+    name = os.getenv("DRAFTER", "").strip() or "openrouter"
+    if name not in DRAFTER_KEYS:
+        raise RuntimeError(f"DRAFTER must be one of {', '.join(DRAFTER_KEYS)}, got {name!r}")
+    return DrafterConfig(
+        name=name,
+        model=os.getenv("DRAFTER_MODEL", "").strip() or None,
+        api_key=_file_value(DRAFTER_KEYS[name], "drafter.env", "Adding subscriptions in the bot"),
+    )
+
+
 @dataclass(frozen=True)
 class Config:
     bot_token_path: ClassVar[Path] = PROJECT_ROOT / "config" / "bot.token"
@@ -144,6 +167,7 @@ class Config:
     stats_interval_minutes: int  # digest period; 0 turns the digest off
     web: WebConfig
     mcp: McpConfig
+    drafter: DrafterConfig
 
     scraper_session_path: Path = field(default_factory=lambda: PROJECT_ROOT / "config" / "scraper.session")
     bot_session_path: Path = field(default_factory=lambda: PROJECT_ROOT / "config" / "bot.session")
@@ -183,6 +207,7 @@ def load() -> Config:
     load_dotenv(PROJECT_ROOT / "config" / "processor.env", override=False)
     load_dotenv(PROJECT_ROOT / "config" / "web.env", override=False)
     load_dotenv(PROJECT_ROOT / "config" / "mcp.env", override=False)
+    load_dotenv(PROJECT_ROOT / "config" / "drafter.env", override=False)
     load_dotenv(PROJECT_ROOT / "config" / ".env", override=False)
 
     raw_environment = os.getenv("BARABOT_ENV", "").strip()
@@ -219,4 +244,5 @@ def load() -> Config:
         stats_interval_minutes=_non_negative(_int("STATS_INTERVAL_MINUTES", 60), "STATS_INTERVAL_MINUTES"),
         web=_web(),
         mcp=_mcp(),
+        drafter=_drafter(),
     )

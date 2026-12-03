@@ -229,20 +229,20 @@
 <p>Users manage their searches, stored as rows in <code>subscriptions</code>, through four interfaces. The interfaces differ only in how the user expresses intent. All of them call the same subscription functions in the bot domain, so validation and side effects live in one place.</p>
 <table>
   <tr><th>Interface</th><th>How the user works</th><th>Status</th></tr>
-  <tr><td>Command mode</td><td>Explicit bot commands to create, list, edit, and delete searches</td><td>Planned</td></tr>
+  <tr><td>Command mode</td><td>Explicit bot commands. <code>/addsub</code> drafts a search from the user's own words with a configurable model, on OpenRouter by default, shows it for confirmation, then takes chats as text or as buttons for chats of earlier searches. <code>/mcp</code> gives the connector address. Listing, editing and deleting are still to come, and <code>/lang</code> is planned.</td><td><code>/addsub</code> and <code>/mcp</code> in <code>barabot/domains/bot</code>; <code>config/drafter.env</code> is required</td></tr>
   <tr><td>Agent mode</td><td>Free text to the bot. An LLM agent turns it into calls to the same subscription functions, exposed as tools.</td><td>Experiment, enabled for part of the users</td></tr>
-  <tr><td>Mini App</td><td>Telegram Mini App opened from the bot's menu button. Shows the user's searches; "Add subscription" leads back to the chat with the bot</td><td>Read-only list in <code>barabot/domains/miniapp</code></td></tr>
+  <tr><td>Mini App</td><td>Telegram Mini App opened from the bot's menu button. Shows the user's searches; "Add subscription" opens the chat with the bot and starts <code>/addsub</code></td><td>Read-only list in <code>barabot/domains/miniapp</code></td></tr>
   <tr><td>MCP connector</td><td>The user's own agent (Claude or another MCP client) calls the subscription functions as MCP tools. Login with Telegram's OpenID Connect; barabot is the OAuth server for the client.</td><td>Prototype in <code>barabot/domains/mcp</code>; <code>config/web.env</code> and <code>config/mcp.env</code> are required</td></tr>
 </table>
 <p><strong>Chat routing</strong></p>
-<p>Command mode and agent mode are two modes of one chat. A router in <code>BotService</code> receives every incoming message and picks the mode per user. Agent mode runs as an experiment. Users in the experiment group go to the agent, and everyone else goes to command mode.</p>
-<p>The experiment group is set in <code>BARABOT_AGENT_USERS</code> inside <code>config/.env</code> as a comma-separated list of Telegram user IDs. Agent users get no slash commands. Every message they send goes to the agent.</p>
+<p>Command mode and agent mode share one chat. A router in <code>BotService</code> receives every incoming message. Commands go to their handlers for every user, agent users included. Text that is not a command goes to the user's <code>/addsub</code> draft if they have one. Only text that neither claims would go to the agent; for now the bot answers it with a hint to send <code>/addsub</code>.</p>
+<p>Agent mode is planned as an experiment. Its group would be set in <code>BARABOT_AGENT_USERS</code> inside <code>config/.env</code> as a comma-separated list of Telegram user IDs.</p>
 <p><strong>Telegram Mini App</strong></p>
 <p>The Mini App is a web page opened from the bot. The miniapp domain builds its own Starlette app and knows nothing about MCP; <code>WebService</code> mounts it under <code>/app</code> on the same public URL as the connector, so it needs no extra port or proxy. <code>__main__</code> gives <code>BotService</code> the page URL <code>&lt;PUBLIC_URL&gt;/app/</code>, and the bot sets its menu button to it on every start. The API validates Telegram <code>initData</code> with the bot token to identify the user, then calls <code>BarabotApi</code> like every other interface.</p>
 <ul>
   <li><code>GET /app/</code> serves the page, a single HTML file with no build step.</li>
   <li><code>GET /app/api/subscriptions</code> returns the current user's searches and whether the bot can message them. The page sends <code>Authorization: tma &lt;initData&gt;</code>.</li>
-  <li>Adding and changing searches stays in the chat. The page's own "Add subscription" button floats over the list, opens the bot chat and closes the Mini App.</li>
+  <li>Adding and changing searches stays in the chat. The page's own "Add subscription" button floats over the list, opens the bot chat with <code>?start=addsub</code>, which starts <code>/addsub</code>, and closes the Mini App.</li>
 </ul>
 
 <h2>DBOS findings</h2>

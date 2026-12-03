@@ -11,6 +11,8 @@ dependencies = [
     "dbos~=3.6.0",
     "typesafe-sdk~=0.7.5",
     "mcp>=1.20",
+    # OpenRouter, for /addsub drafts. The MCP SDK brings it already; we import it directly.
+    "httpx2>=2.16",
 ]
 
 [project.optional-dependencies]

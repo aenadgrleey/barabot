@@ -389,7 +389,7 @@ function render(data) {
   if (subs.length === 0) {
     if (blocked) root.append(blockedAlert(data.bot_link));
     const empty = hero("inbox", "No subscriptions yet",
-      "Tap “Add subscription” and tell the bot what to look for and in which chats.");
+      "Tap “Add subscription” and tell the bot what to look for.");
     root.append(blocked ? empty : el("div", { className: "centered" }, empty));
     return;
   }
@@ -480,12 +480,12 @@ function paintChrome() {
   } catch (e) { /* older clients keep their own colours */ }
 }
 
-// Subscriptions are added in the chat with the bot, so the button leads there.
+// Subscriptions are added in the chat with the bot. The start parameter makes the bot begin /addsub.
 function addButton(botLink) {
   const button = el("button", { type: "button", textContent: "Add subscription" });
   button.addEventListener("click", () => {
     haptic("medium");
-    tg.openTelegramLink(botLink);
+    tg.openTelegramLink(botLink + "?start=addsub");
     tg.close();
   });
   document.body.append(el("div", { className: "bottombar" }, button));

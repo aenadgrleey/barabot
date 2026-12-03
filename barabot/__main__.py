@@ -56,6 +56,8 @@ from barabot.core.setup_hints import (
 from barabot.core.telegram import TelegramConfigError
 from barabot.core.web import WebService
 from barabot.domains.bot.client import TelethonSender, make_bot_client
+from barabot.domains.bot.drafter import Model, ModelDrafter
+from barabot.domains.bot.drafter.openrouter import OpenRouterModel
 from barabot.domains.bot.notifier import Notifier
 from barabot.domains.bot.service import BotService
 from barabot.domains.budget import Budget
@@ -141,6 +143,18 @@ def _build_matching(cfg: Config, budget: Budget) -> tuple[Decider, PhotoDownload
     return decider, PhotoDownloader(decider.images, cfg.media_dir)
 
 
+def _build_drafter(cfg: Config, budget: Budget) -> ModelDrafter:
+    """The /addsub drafter. DRAFTER picks the provider, DRAFTER_MODEL the model on it."""
+    model: Model
+    match cfg.drafter.name:
+        case "openrouter":
+            model = OpenRouterModel(cfg.drafter.api_key, cfg.drafter.model)
+        case name:  # config.load refuses any other name
+            raise RuntimeError(f"No drafter named {name!r}")
+    log.info("Drafting subscriptions with %s on %s", model.name, cfg.drafter.name)
+    return ModelDrafter(model, budget)
+
+
 def _bot_token(cfg: Config) -> str:
     return cfg.bot_token_path.read_text(encoding="utf-8").strip()
 
@@ -151,6 +165,7 @@ def _build_services(
     photos: PhotoDownloader,
     budget: Budget,
     bot: TelethonSender,
+    drafter: ModelDrafter,
 ) -> list[Service]:
     """Construct all services. Add a new domain by adding one line here."""
     # One Telegram user session for reading and joining. ScraperService connects it,
@@ -160,7 +175,7 @@ def _build_services(
     services: list[Service] = [
         ScraperService(cfg, tg_client, MessageIngest(cfg.db_path, processor.schedule), photos),
         JoinerService(cfg.db_path, tg_client, chat_photos),
-        BotService(cfg, bot, menu_url=miniapp.page_url(cfg.web.public_url)),
+        BotService(cfg, bot, menu_url=miniapp.page_url(cfg.web.public_url), drafter=drafter),
         # Each domain builds its own app; the web server only puts them under one URL.
         WebService(
             cfg.web,
@@ -216,6 +231,7 @@ async def _run_barabot() -> None:
     services: list[Service] = []
     dbos_up = False
     decider: Decider | None = None
+    drafter: ModelDrafter | None = None
     try:
         db.migrate(cfg.db_path)
         budget = _build_budget(cfg)
@@ -223,6 +239,7 @@ async def _run_barabot() -> None:
         if adopted:
             log.info("Charged %d decider request(s) from before the spend ledger to no user", adopted)
         decider, photos = _build_matching(cfg, budget)
+        drafter = _build_drafter(cfg, budget)
         # The bot exists, unconnected, before anything that uses it:
         # BotService connects its client, Notifier and the MCP connector send through it.
         bot = TelethonSender(make_bot_client(cfg))
@@ -233,7 +250,7 @@ async def _run_barabot() -> None:
         dbos_up = True
         await processor.open()
         await notifier.open()
-        services = _build_services(cfg, processor, photos, budget, bot)
+        services = _build_services(cfg, processor, photos, budget, bot, drafter)
 
         # Start every service before any can race. If one raises,
         # we tear down the already-started ones in reverse order.
@@ -273,6 +290,8 @@ async def _run_barabot() -> None:
             durable.shutdown()
         if decider is not None:
             await decider.aclose()
+        if drafter is not None:
+            await drafter.aclose()
         _remove_pid(cfg.pid_path)
         _release_lock(lock_fd, cfg.lock_path)
     log.info("barabot stopped cleanly")

@@ -17,9 +17,14 @@ subscriptions in the request pays two shares.
 
 Rows with `user_id` NULL hold spend recorded before the ledger existed.
 
-Sources, each a decision-model request; request_id is jev_usage.id:
-    jev    TypeSafe Jev
-    subq   Subquadratic SubQ Snap
+A request made for one user and no subscription yet, such as drafting a
+subscription in the bot, is one row with that user and subscription_id
+NULL.
+
+Sources:
+    jev    TypeSafe Jev, a decision-model request; request_id is jev_usage.id
+    subq   Subquadratic SubQ Snap, a decision-model request; request_id is jev_usage.id
+    draft  a model request that drafts a subscription; request_id is draft_usage.id
 """
 
 from __future__ import annotations
@@ -32,6 +37,7 @@ NANO_PER_USD = 1_000_000_000
 JEV = "jev"
 SUBQ = "subq"
 DECIDERS = (JEV, SUBQ)
+DRAFT = "draft"
 
 
 def to_usd(nano: int) -> float:
@@ -64,6 +70,14 @@ def charge(
             (source, request_id, owners.get(sub_id), sub_id, share)
             for sub_id, share in zip(subscription_ids, split(nano_usd, len(subscription_ids)), strict=True)
         ],
+    )
+
+
+def charge_user(conn: sqlite3.Connection, *, source: str, request_id: int, nano_usd: int, user_id: int) -> None:
+    """Charge one request to one user, outside any subscription. Call inside the caller's transaction."""
+    conn.execute(
+        "INSERT INTO spend (source, request_id, user_id, nano_usd) VALUES (?, ?, ?, ?)",
+        (source, request_id, user_id, nano_usd),
     )
 
 

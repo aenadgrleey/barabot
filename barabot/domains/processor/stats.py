@@ -4,7 +4,8 @@ Runs as a service next to the scraper and the bot. Every interval it
 reports what happened since the previous digest: messages stored,
 listings decided, each decider's requests (and how many carried photos),
 tokens and spend, the active decider's spend against its limit, then each user the spend was charged to, with their
-subscriptions, chats and matches.
+subscriptions, chats and matches, and what drafting new subscriptions
+in the bot cost them.
 
 Spend comes from the injected `Budget`; messages, matches, subscriptions
 and chats it reads from the app database itself.
@@ -152,10 +153,12 @@ def _user_lines(conn: sqlite3.Connection, charges: Sequence[Charge], since: _Mar
     lines = []
     for user_id, own in sorted(by_user.items(), key=lambda item: (-sum(c.nano_usd for c in item[1]), str(item[0]))):
         who = f"user {user_id}" if user_id is not None else "no user"
-        lines.append(f"{who}: ${to_usd(sum(c.nano_usd for c in own)):.4f}, {len(own)} subscription(s)")
+        count = sum(c.subscription_id is not None for c in own)
+        lines.append(f"{who}: ${to_usd(sum(c.nano_usd for c in own)):.4f}, {count} subscription(s)")
         for charge in sorted(own, key=lambda c: (-c.nano_usd, c.subscription_id or 0)):
             sub_id = charge.subscription_id
-            label = f"#{sub_id}" if sub_id is not None else "no subscription"
+            # A user's spend outside any subscription is drafting new ones in the bot.
+            label = f"#{sub_id}" if sub_id is not None else ("drafts" if user_id is not None else "no subscription")
             head = f"  {label} ${to_usd(charge.nano_usd):.4f}, {charge.requests} request(s), "
             head += f"{matches.get(sub_id, 0)} match(es)"
             sub = subs.get(sub_id) if sub_id is not None else None

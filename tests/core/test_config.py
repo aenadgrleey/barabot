@@ -27,6 +27,7 @@ _ENV_VARS = (
     "MCP_PORT",
     "TELEGRAM_LOGIN_CLIENT_ID",
     "TELEGRAM_LOGIN_CLIENT_SECRET",
+    "OPENROUTER_API_KEY",
 )
 
 
@@ -54,6 +55,7 @@ def _set_valid_environment(monkeypatch: pytest.MonkeyPatch, environment: str) ->
     monkeypatch.setenv("WEB_PORT", "8765")
     monkeypatch.setenv("TELEGRAM_LOGIN_CLIENT_ID", "1")
     monkeypatch.setenv("TELEGRAM_LOGIN_CLIENT_SECRET", "s")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "or-key")
 
 
 def test_load_merges_domain_files_before_process_fallback(
@@ -79,6 +81,9 @@ def test_load_merges_domain_files_before_process_fallback(
         project_root / "config" / "mcp.env": {
             "TELEGRAM_LOGIN_CLIENT_ID": "1",
             "TELEGRAM_LOGIN_CLIENT_SECRET": "s",
+        },
+        project_root / "config" / "drafter.env": {
+            "OPENROUTER_API_KEY": "or-key",
         },
         project_root / "config" / ".env": {
             "BARABOT_ENV": "develop",
@@ -207,6 +212,26 @@ def test_web_and_mcp_config_are_required(monkeypatch: pytest.MonkeyPatch) -> Non
     monkeypatch.setenv("WEB_PORT", "8765")
     monkeypatch.delenv("TELEGRAM_LOGIN_CLIENT_ID")
     with pytest.raises(RuntimeError, match="TELEGRAM_LOGIN_CLIENT_ID is missing.*config/mcp.env"):
+        config.load()
+
+
+def test_drafter_defaults_to_openrouter_and_its_key_is_required(monkeypatch: pytest.MonkeyPatch) -> None:
+    config, _ = _import_config(monkeypatch)
+    _set_valid_environment(monkeypatch, "prod")
+    assert config.load().drafter == config.DrafterConfig(name="openrouter", model=None, api_key="or-key")
+    monkeypatch.delenv("OPENROUTER_API_KEY")
+    with pytest.raises(RuntimeError, match="OPENROUTER_API_KEY is missing.*config/drafter.env"):
+        config.load()
+
+
+def test_drafter_provider_and_model_come_from_config(monkeypatch: pytest.MonkeyPatch) -> None:
+    config, _ = _import_config(monkeypatch)
+    _set_valid_environment(monkeypatch, "prod")
+    monkeypatch.setenv("DRAFTER", "openrouter")
+    monkeypatch.setenv("DRAFTER_MODEL", " google/gemini-3-flash ")
+    assert config.load().drafter.model == "google/gemini-3-flash"
+    monkeypatch.setenv("DRAFTER", "nope")
+    with pytest.raises(RuntimeError, match="DRAFTER must be one of openrouter, got 'nope'"):
         config.load()
 
 

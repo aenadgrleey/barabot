@@ -2,9 +2,10 @@
 
 Every paid request is logged and charged here, the spend limit is checked
 here, and every total comes from here. `__main__` builds one instance and
-injects it into each part that pays or reports: the decider, the digest,
-the `spend` CLI. Nothing else reads or writes `jev_usage` or `spend`. How
-the ledger stores and splits a charge is in `ledger.py`.
+injects it into each part that pays or reports: the decider, the
+subscription drafter in the bot, the digest, the `spend` CLI. Nothing else
+reads or writes `jev_usage`, `draft_usage` or `spend`. How the ledger
+stores and splits a charge is in `ledger.py`.
 
 Every paid request goes to a decision model, Jev or SubQ, logged under its
 ledger source. Its cost is input tokens times that source's price at the
@@ -17,6 +18,9 @@ before, zero for a new one. It survives restarts and deploys because it
 counts the ledger. Before a request the decider calls `check_limit()`;
 once the spend reaches the limit it raises BudgetExhausted and processing
 stops asking until the limit is raised.
+
+Drafting a subscription has no limit here. The model's provider reports
+the cost of each request, about $0.0002, and it is charged to the user as is.
 
 Blocking methods open a short-lived connection; call them through the
 `*_async` variants or `asyncio.to_thread` from async code.
@@ -34,7 +38,7 @@ from typing import NamedTuple
 from barabot.core.db import connect, transaction
 from barabot.core.logs import notice
 from barabot.domains.budget import ledger
-from barabot.domains.budget.ledger import DECIDERS, NANO_PER_USD
+from barabot.domains.budget.ledger import DECIDERS, DRAFT, NANO_PER_USD
 
 log = logging.getLogger(__name__)
 
@@ -175,6 +179,31 @@ class Budget:
             if int(new // step) > int(old // step):
                 pct = round_pct(new, self._limit)
                 notice(log, "%s spend: $%.3f of $%.2f (%d%%)", source, new, self._limit, pct)
+
+    # Drafting subscriptions in the bot
+
+    def record_draft(self, *, user_id: int, model: str, input_tokens: int, output_tokens: int, nano_usd: int) -> None:
+        """Log one drafting request and charge it to the user, in one transaction."""
+        conn = connect(self._db_path)
+        try:
+            with transaction(conn):
+                request_id = conn.execute(
+                    "INSERT INTO draft_usage (user_id, model, input_tokens, output_tokens, nano_usd) "
+                    "VALUES (?, ?, ?, ?, ?) RETURNING id",
+                    (user_id, model, input_tokens, output_tokens, nano_usd),
+                ).fetchone()["id"]
+                ledger.charge_user(conn, source=DRAFT, request_id=request_id, nano_usd=nano_usd, user_id=user_id)
+        finally:
+            conn.close()
+
+    async def record_draft_async(
+        self, *, user_id: int, model: str, input_tokens: int, output_tokens: int, nano_usd: int
+    ) -> None:
+        await asyncio.to_thread(
+            lambda: self.record_draft(
+                user_id=user_id, model=model, input_tokens=input_tokens, output_tokens=output_tokens, nano_usd=nano_usd
+            )
+        )
 
     def adopt_unledgered(self) -> int:
         """Charge requests logged before the ledger existed to no one, at the current price.
