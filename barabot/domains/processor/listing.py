@@ -5,7 +5,7 @@ Steps of one run, each a DBOS step:
 1. assemble   join live messages into a Snapshot, hash; stop if nothing changed
 2. save_version   compare-and-set the snapshot and bump `version`
 3. load_subscriptions   the active subscriptions of the listing's chat
-4. decide_text   one Jev request over the text for every subscription
+4. decide_text   one decider request over the text for every subscription
 5. decide_photos   only if some subscription answered "unclear" and the
    listing has photos: the same questions for those subscriptions, with photos
 6. save_decisions   write `matches` for this version, mark it decided
@@ -57,9 +57,9 @@ from barabot.core.db import ListingKey, connect, transaction
 from barabot.domains.bot.notifier import Notifier
 from barabot.domains.budget import BudgetExhausted
 from barabot.domains.processor.matching import (
-    REJECTED_IMAGES,
     Decider,
     Decision,
+    PhotosRejected,
     Subscription,
     is_transient,
 )
@@ -68,9 +68,9 @@ log = logging.getLogger(__name__)
 
 LISTINGS_QUEUE = "listings"
 
-# Jev calls: cancellation interrupts the HTTP request (preemptible), and
-# transient API errors are retried durably, on top of the SDK's own retries.
-_JEV_STEP: dict[str, Any] = {
+# Decider calls: cancellation interrupts the HTTP request (preemptible), and
+# DeciderUnavailable is retried durably, on top of the provider SDK's own retries.
+_DECIDE_STEP: dict[str, Any] = {
     "preemptible": True,
     "timeout_seconds": 120.0,
     "retries_allowed": True,
@@ -203,7 +203,7 @@ class ListingProcessor(DBOSConfiguredInstance):
         """None when a newer revision or version exists: do not pay for a stale decision."""
         return await asyncio.to_thread(self._load_subscriptions_blocking, key, rev, version)
 
-    @DBOS.step(**_JEV_STEP)
+    @DBOS.step(**_DECIDE_STEP)
     async def decide_text(self, text: str, subscriptions: list[Subscription]) -> list[Decision] | None:
         """None when the spend limit is reached."""
         try:
@@ -211,11 +211,11 @@ class ListingProcessor(DBOSConfiguredInstance):
         except BudgetExhausted:
             return None
 
-    @DBOS.step(**_JEV_STEP)
+    @DBOS.step(**_DECIDE_STEP)
     async def decide_photos(
         self, text: str, subscriptions: list[Subscription], photo_files: list[str]
     ) -> list[Decision] | None:
-        """None when no photo file is on disk or Jev rejects them; the text answers then stand."""
+        """None when no photo file is on disk or the decider rejects them; the text answers then stand."""
         paths = [self._media_dir / name for name in photo_files]
         paths = [p for p in paths if p.is_file()]
         if not paths:
@@ -224,8 +224,8 @@ class ListingProcessor(DBOSConfiguredInstance):
             return await self._decider.decide(text, subscriptions, paths)
         except BudgetExhausted:
             return None
-        except REJECTED_IMAGES as exc:
-            log.warning("Jev rejected photos %s: %s", [p.name for p in paths], exc)
+        except PhotosRejected as exc:
+            log.warning("Decider rejected photos %s: %s", [p.name for p in paths], exc)
             return None
 
     @DBOS.step()

@@ -61,8 +61,9 @@ from barabot.domains.bot.service import BotService
 from barabot.domains.budget import Budget
 from barabot.domains.mcp.server import build_connector, login_bot_mismatch
 from barabot.domains.miniapp import routes as miniapp
+from barabot.domains.processor.jev import JevDecider
 from barabot.domains.processor.listing import ListingProcessor
-from barabot.domains.processor.matching import JEV_IMAGES, JevDecider
+from barabot.domains.processor.matching import Decider
 from barabot.domains.processor.stats import StatsReporter
 from barabot.domains.scraper import JoinerService, ScraperService
 from barabot.domains.scraper.ingest import MessageIngest
@@ -123,16 +124,16 @@ def _check_config() -> int:
     return 0
 
 
-def _build_matching(cfg: Config, budget: Budget) -> tuple[JevDecider, PhotoDownloader]:
-    """The decider and the photo downloader that suits it are chosen together.
+def _build_matching(cfg: Config, budget: Budget) -> tuple[Decider, PhotoDownloader]:
+    """The decider, and a photo downloader configured by its ImageSpec.
 
-    Switching models means changing this pair: the photo downloader gets
-    the decider's ImageSpec here, so the scraper never sees the decider.
+    Switching models means building another Decider here; the scraper
+    never sees the decider, only its `images`.
     """
     from typesafe_sdk import AsyncTypeSafeClient
 
     decider = JevDecider(AsyncTypeSafeClient(api_key=cfg.typesafe_api_key), budget)
-    return decider, PhotoDownloader(JEV_IMAGES, cfg.media_dir)
+    return decider, PhotoDownloader(decider.images, cfg.media_dir)
 
 
 def _bot_token(cfg: Config) -> str:
@@ -207,7 +208,7 @@ async def _run_barabot() -> None:
     stop = asyncio.Event()
     services: list[Service] = []
     dbos_up = False
-    decider: JevDecider | None = None
+    decider: Decider | None = None
     try:
         db.migrate(cfg.db_path)
         budget = _build_budget(cfg)

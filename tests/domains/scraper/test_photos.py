@@ -4,7 +4,7 @@ from types import SimpleNamespace
 
 from telethon.tl import types
 
-from barabot.domains.processor.matching import JEV_IMAGES as SPEC
+from barabot.domains.processor.jev import JEV_IMAGES as SPEC
 from barabot.domains.scraper.photos import PhotoDownloader
 
 
