@@ -1,4 +1,4 @@
-"""The Telegram Mini App: a read-only page with the user's subscriptions.
+"""The Telegram Mini App: a page with the user's subscriptions.
 
 `build_app` returns a Starlette app; `barabot.core.web` serves it under
 PATH on the same public URL as the MCP connector, which it knows nothing
@@ -6,13 +6,14 @@ about. Inside the app:
 
     /                    the page, opened from the bot's menu button at `page_url`
     /api/subscriptions   JSON; Authorization: tma <initData>
+    /api/subscriptions/ID  DELETE removes one of the user's subscriptions; same header
     /api/photos/NAME     a chat photo the joiner downloaded; same header, and only
                          photos of chats in the user's own subscriptions
 
 The page sends Telegram's initData with every request; `init_data.verify`
 turns it into the user ID, so there are no sessions or tokens to store.
 Adding a subscription happens in the chat with the bot: the page's button opens
-it with `?start=addsub`, which starts /addsub.
+it with `?start=addsub`, which starts /addsub. Removing one happens on the page.
 """
 
 from __future__ import annotations
@@ -28,7 +29,7 @@ from starlette.requests import Request
 from starlette.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from starlette.routing import Route
 
-from barabot.api import BarabotApi, SubscriptionRow
+from barabot.api import BarabotApi, SubscriptionNotFound, SubscriptionRow
 from barabot.core.db import connect
 from barabot.domains.bot import reach
 from barabot.domains.miniapp import init_data
@@ -77,7 +78,8 @@ def _owns_photo(db_path: Path, user_id: int, name: str) -> bool:
     try:
         row = conn.execute(
             "SELECT 1 FROM chats c JOIN subscription_chats sc ON sc.chat = c.id "
-            "JOIN subscriptions s ON s.id = sc.subscription_id WHERE c.photo = ? AND s.user_id = ? LIMIT 1",
+            "JOIN subscriptions s ON s.id = sc.subscription_id "
+            "WHERE c.photo = ? AND s.user_id = ? AND s.active = 1 LIMIT 1",
             (name, user_id),
         ).fetchone()
         return row is not None
@@ -110,6 +112,17 @@ def build_app(
             }
         )
 
+    async def remove(request: Request) -> Response:
+        try:
+            user_id = _user_id(request, bot_token)
+        except init_data.InvalidInitData as exc:
+            return JSONResponse({"error": str(exc)}, status_code=401)
+        try:
+            await api.remove_subscription(user_id, request.path_params["id"])
+        except SubscriptionNotFound:
+            return JSONResponse({"error": "This subscription is already gone."}, status_code=404)
+        return Response(status_code=204)
+
     async def photo(request: Request) -> Response:
         try:
             user_id = _user_id(request, bot_token)
@@ -125,5 +138,10 @@ def build_app(
         return FileResponse(path, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=604800"})
 
     return Starlette(
-        routes=[Route("/", page), Route("/api/subscriptions", subscriptions), Route("/api/photos/{name}", photo)]
+        routes=[
+            Route("/", page),
+            Route("/api/subscriptions", subscriptions),
+            Route("/api/subscriptions/{id:int}", remove, methods=["DELETE"]),
+            Route("/api/photos/{name}", photo),
+        ]
     )
