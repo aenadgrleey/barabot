@@ -5,7 +5,7 @@ import pytest
 from barabot.core.db import connect, migrate
 from barabot.core.logs import NOTICE
 from barabot.domains.bot import subscriptions
-from barabot.domains.budget import Budget
+from barabot.domains.budget import JEV, Budget
 from barabot.domains.processor.listing import message_link
 from barabot.domains.processor.stats import StatsReporter
 
@@ -20,13 +20,19 @@ def db(tmp_path):
 
 
 def pay(budget, tokens, round=1, photos=0, subscription_ids=(1,)):
-    budget.record_jev(
-        subscription_ids=subscription_ids, round=round, questions=5, photos=photos, input_tokens=tokens, output_tokens=0
+    budget.record_request(
+        source=JEV,
+        subscription_ids=subscription_ids,
+        round=round,
+        questions=5,
+        photos=photos,
+        input_tokens=tokens,
+        output_tokens=0,
     )
 
 
 def test_digest_counts_only_what_happened_since_the_previous_one(db, caplog):
-    budget = Budget(db, jev_limit_usd=1.0, jev_price_per_m_input=PRICE)
+    budget = Budget(db, active=JEV, limit_usd=1.0, prices={JEV: PRICE})
     reporter = StatsReporter(db, budget, interval_seconds=3600)
     pay(budget, 1_000)  # before start: not in the first digest
     asyncio.run(reporter.start())
@@ -58,8 +64,8 @@ def test_digest_counts_only_what_happened_since_the_previous_one(db, caplog):
         second = reporter.report()
     assert first.splitlines() == [
         (
-            "Digest: 2 new message(s), 1 listing(s) checked, 1 match(es); Jev 2 request(s), 1 with photos (3 photos), "
-            "6000 tokens (~3000/request, $0.0060); spent $0.007 of $1.00"
+            "Digest: 2 new message(s), 1 listing(s) checked, 1 match(es); jev 2 request(s), 1 with photos (3 photos), "
+            "6000 tokens (~3000/request, $0.0060); jev spent $0.007 of $1.00"
         ),
         "user 222: $0.0053, 2 subscription(s)",
         f'  #{bike} $0.0047, 2 request(s), 1 match(es): "продаёт велосипед" / "горный велосипед" in Bikes CZ',
@@ -71,8 +77,8 @@ def test_digest_counts_only_what_happened_since_the_previous_one(db, caplog):
         ),
     ]
     assert second == (
-        "Digest: 0 new message(s), 0 listing(s) checked, 0 match(es); Jev 0 request(s), 0 with photos (0 photos), "
-        "0 tokens (~0/request, $0.0000); spent $0.007 of $1.00"
+        "Digest: 0 new message(s), 0 listing(s) checked, 0 match(es); jev 0 request(s), 0 with photos (0 photos), "
+        "0 tokens (~0/request, $0.0000); jev spent $0.007 of $1.00"
     )
 
 

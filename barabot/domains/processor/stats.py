@@ -2,8 +2,8 @@
 
 Runs as a service next to the scraper and the bot. Every interval it
 reports what happened since the previous digest: messages stored,
-listings decided, Jev requests (and how many carried photos), tokens and
-spend, then each user the spend was charged to, with their
+listings decided, each decider's requests (and how many carried photos),
+tokens and spend, the active decider's spend against its limit, then each user the spend was charged to, with their
 subscriptions, chats and matches.
 
 Spend comes from the injected `Budget`; messages, matches, subscriptions
@@ -22,7 +22,7 @@ from pathlib import Path
 from barabot.core.chats import ref_from_row
 from barabot.core.db import connect
 from barabot.core.logs import notice
-from barabot.domains.budget import START, Budget, Charge, Mark, to_usd
+from barabot.domains.budget import START, Budget, Charge, DeciderRequests, Mark, to_usd
 
 log = logging.getLogger(__name__)
 
@@ -76,7 +76,7 @@ class StatsReporter:
     def report(self) -> str:
         since = self._since or _FIRST
         now = self._marks()
-        jev = self._budget.jev_requests(since.budget, now.budget)
+        requests = self._budget.decider_requests(since.budget, now.budget)
         charges = self._budget.charges(since.budget, now.budget)
         conn = connect(self._db_path)
         try:
@@ -93,21 +93,30 @@ class StatsReporter:
         finally:
             conn.close()
         self._since = now
-        spent = self._budget.jev_spent_usd()
-        limit = self._budget.jev_limit_usd
+        spent = self._budget.spent_usd()
+        limit = self._budget.limit_usd
         budget = f"${spent:.3f} of ${limit:.2f}" if limit else f"${spent:.3f}, no limit"
-        avg = jev.input_tokens // jev.requests if jev.requests else 0
+        # Every decider that made requests in the period; the active one even without any.
+        if self._budget.active not in {r.source for r in requests}:
+            requests.append(DeciderRequests(self._budget.active, 0, 0, 0, 0, 0))
         text = (
             f"Digest: {messages} new message(s), {decided['listings']} listing(s) checked, "
-            f"{decided['matches']} match(es); Jev {jev.requests} request(s), "
-            f"{jev.photo_requests} with photos ({jev.photos} photos), "
-            f"{jev.input_tokens} tokens (~{avg}/request, ${to_usd(jev.nano_usd):.4f}); "
-            f"spent {budget}"
+            f"{decided['matches']} match(es); "
+            + "".join(f"{_requests_part(r)}; " for r in requests)
+            + f"{self._budget.active} spent {budget}"
         )
         # One journal line per user and per subscription: aenaut-notify cuts a single line at 700 characters.
         text = "\n".join([text, *users])
         notice(log, "%s", text)
         return text
+
+
+def _requests_part(r: DeciderRequests) -> str:
+    avg = r.input_tokens // r.requests if r.requests else 0
+    return (
+        f"{r.source} {r.requests} request(s), {r.photo_requests} with photos ({r.photos} photos), "
+        f"{r.input_tokens} tokens (~{avg}/request, ${to_usd(r.nano_usd):.4f})"
+    )
 
 
 def _user_lines(conn: sqlite3.Connection, charges: Sequence[Charge], since: _Marks, now: _Marks) -> list[str]:

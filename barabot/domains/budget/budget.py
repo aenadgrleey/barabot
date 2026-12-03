@@ -1,20 +1,22 @@
 """`Budget`: the one entry point to what barabot spends.
 
-Every paid request is logged and charged here, the Jev limit is checked
+Every paid request is logged and charged here, the spend limit is checked
 here, and every total comes from here. `__main__` builds one instance and
-injects it into each part that pays or reports: the Jev decider, the
-digest, the `spend` CLI. Nothing else reads or writes `jev_usage` or
-`spend`. How the ledger stores and splits a charge is in `ledger.py`.
+injects it into each part that pays or reports: the decider, the digest,
+the `spend` CLI. Nothing else reads or writes `jev_usage` or `spend`. How
+the ledger stores and splits a charge is in `ledger.py`.
 
-Jev spend is input tokens times the configured price at the time of the
-request; TypeSafe does not bill output. A new price applies to new
-requests only. The price comes from public reports, not from TypeSafe's
-docs, so compare with the console now and then.
+Every paid request goes to a decision model, Jev or SubQ, logged under its
+ledger source. Its cost is input tokens times that source's price at the
+time of the request; neither provider bills output. `__main__` takes the prices from
+the decider classes. A new price applies to new requests only.
 
-The Jev limit counts the ledger's Jev spend, so it survives restarts and
-deploys. Before a request the decider calls `check_jev()`; once the spend
-reaches the limit it raises BudgetExhausted and processing stops asking
-until the limit is raised.
+The limit counts the spend of the active decider only, the one `DECIDER`
+names. Switching to another decider continues from what that one spent
+before, zero for a new one. It survives restarts and deploys because it
+counts the ledger. Before a request the decider calls `check_limit()`;
+once the spend reaches the limit it raises BudgetExhausted and processing
+stops asking until the limit is raised.
 
 Blocking methods open a short-lived connection; call them through the
 `*_async` variants or `asyncio.to_thread` from async code.
@@ -24,7 +26,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import NamedTuple
@@ -32,11 +34,11 @@ from typing import NamedTuple
 from barabot.core.db import connect, transaction
 from barabot.core.logs import notice
 from barabot.domains.budget import ledger
-from barabot.domains.budget.ledger import JEV, NANO_PER_USD
+from barabot.domains.budget.ledger import DECIDERS, NANO_PER_USD
 
 log = logging.getLogger(__name__)
 
-MILESTONE_SHARE = 0.1  # announce every 10% of the Jev limit
+MILESTONE_SHARE = 0.1  # announce every 10% of the limit
 
 
 class BudgetExhausted(Exception):
@@ -49,7 +51,7 @@ class Mark(NamedTuple):
     Row IDs, not times: datetime('now') has one-second resolution.
     """
 
-    jev_request_id: int
+    request_id: int  # jev_usage.id
     spend_id: int
 
 
@@ -57,9 +59,10 @@ START = Mark(0, 0)  # before anything was spent
 
 
 @dataclass(frozen=True)
-class JevRequests:
-    """Jev requests in a period."""
+class DeciderRequests:
+    """One decider's requests in a period."""
 
+    source: str
     requests: int
     photo_requests: int  # round 2: text and photos
     photos: int
@@ -91,44 +94,58 @@ class DaySpend:
 
 
 class Budget:
-    def __init__(self, db_path: Path, *, jev_limit_usd: float | None, jev_price_per_m_input: float) -> None:
+    def __init__(self, db_path: Path, *, active: str, limit_usd: float | None, prices: Mapping[str, float]) -> None:
+        """`active`: the decider in use, whose spend `limit_usd` limits (None for no limit).
+
+        `prices`: USD per million input tokens of every source.
+        """
+        if active not in prices:
+            raise ValueError(f"no price for the active decider {active!r}")
         self._db_path = db_path
-        self._jev_limit = jev_limit_usd
-        self._jev_price = jev_price_per_m_input
+        self._active = active
+        self._limit = limit_usd
+        self._prices = dict(prices)
         self._exhausted_reported = False
 
     @property
-    def jev_limit_usd(self) -> float | None:
-        return self._jev_limit
+    def active(self) -> str:
+        return self._active
 
-    # Jev: price, limit, recording
+    @property
+    def limit_usd(self) -> float | None:
+        return self._limit
 
-    def jev_cost_nano(self, input_tokens: int) -> int:
-        """Price of a Jev request at the current price, in nano-dollars."""
-        return round(input_tokens * self._jev_price * NANO_PER_USD / 1_000_000)
+    # Decision models: price, limit, recording
 
-    def jev_spent_usd(self) -> float:
-        return ledger.to_usd(self.total_nano(JEV))
+    def cost_nano(self, source: str, input_tokens: int) -> int:
+        """Price of a request at the source's current price, in nano-dollars."""
+        return round(input_tokens * self._prices[source] * NANO_PER_USD / 1_000_000)
 
-    def check_jev(self) -> None:
-        """Raise BudgetExhausted once Jev spend has reached the limit."""
-        if self._jev_limit is None:
+    def spent_usd(self) -> float:
+        """What the active decider has spent, all time; the limit counts this."""
+        return ledger.to_usd(self.total_nano(self._active))
+
+    def check_limit(self) -> None:
+        """Raise BudgetExhausted once the active decider's spend has reached the limit."""
+        if self._limit is None:
             return
-        spent = self.jev_spent_usd()
-        if spent >= self._jev_limit:
+        spent = self.spent_usd()
+        if spent >= self._limit:
             if not self._exhausted_reported:
                 log.error(
-                    "Jev budget exhausted: $%.4f of $%.2f spent. Matching is paused; "
-                    "raise JEV_BUDGET_USD and restart to resume.",
+                    "%s budget exhausted: $%.4f of $%.2f spent. Matching is paused; "
+                    "raise DECIDER_BUDGET_USD and restart to resume.",
+                    self._active,
                     spent,
-                    self._jev_limit,
+                    self._limit,
                 )
                 self._exhausted_reported = True
-            raise BudgetExhausted(f"${spent:.4f} of ${self._jev_limit:.2f} spent")
+            raise BudgetExhausted(f"${spent:.4f} of ${self._limit:.2f} spent")
 
-    def record_jev(
+    def record_request(
         self,
         *,
+        source: str,
         subscription_ids: Sequence[int],
         round: int,
         questions: int,
@@ -136,28 +153,31 @@ class Budget:
         input_tokens: int,
         output_tokens: int,
     ) -> None:
-        """Log one Jev request and charge it to the subscriptions it checked, in one transaction."""
-        cost = self.jev_cost_nano(input_tokens)
+        """Log one decider request and charge it to the subscriptions it checked, in one transaction."""
+        cost = self.cost_nano(source, input_tokens)
         conn = connect(self._db_path)
         try:
             with transaction(conn):
-                before = ledger.total(conn, JEV)
+                before = ledger.total(conn, source)
                 request_id = conn.execute(
-                    "INSERT INTO jev_usage (round, questions, photos, input_tokens, output_tokens) "
-                    "VALUES (?, ?, ?, ?, ?) RETURNING id",
-                    (round, questions, photos, input_tokens, output_tokens),
+                    "INSERT INTO jev_usage (source, round, questions, photos, input_tokens, output_tokens) "
+                    "VALUES (?, ?, ?, ?, ?, ?) RETURNING id",
+                    (source, round, questions, photos, input_tokens, output_tokens),
                 ).fetchone()["id"]
-                ledger.charge(conn, source=JEV, request_id=request_id, nano_usd=cost, subscription_ids=subscription_ids)
+                ledger.charge(
+                    conn, source=source, request_id=request_id, nano_usd=cost, subscription_ids=subscription_ids
+                )
         finally:
             conn.close()
-        if self._jev_limit:
-            step = self._jev_limit * MILESTONE_SHARE
+        if self._limit and source == self._active:
+            step = self._limit * MILESTONE_SHARE
             old, new = ledger.to_usd(before), ledger.to_usd(before + cost)
             if int(new // step) > int(old // step):
-                notice(log, "Jev spend: $%.3f of $%.2f (%d%%)", new, self._jev_limit, round_pct(new, self._jev_limit))
+                pct = round_pct(new, self._limit)
+                notice(log, "%s spend: $%.3f of $%.2f (%d%%)", source, new, self._limit, pct)
 
     def adopt_unledgered(self) -> int:
-        """Charge Jev requests logged before the ledger existed to no one, at the current price.
+        """Charge requests logged before the ledger existed to no one, at the current price.
 
         Without them the limit would restart from zero after the upgrade.
         Every later request is charged when it is logged, so this finds
@@ -167,23 +187,25 @@ class Budget:
         try:
             with transaction(conn):
                 rows = conn.execute(
-                    "SELECT id, at, input_tokens FROM jev_usage u WHERE NOT EXISTS "
-                    "(SELECT 1 FROM spend s WHERE s.source = ? AND s.request_id = u.id)",
-                    (JEV,),
+                    "SELECT id, at, source, input_tokens FROM jev_usage u WHERE NOT EXISTS "
+                    "(SELECT 1 FROM spend s WHERE s.source = u.source AND s.request_id = u.id)"
                 ).fetchall()
                 conn.executemany(
                     "INSERT INTO spend (at, source, request_id, nano_usd) VALUES (?, ?, ?, ?)",
-                    [(row["at"], JEV, row["id"], self.jev_cost_nano(row["input_tokens"])) for row in rows],
+                    [
+                        (row["at"], row["source"], row["id"], self.cost_nano(row["source"], row["input_tokens"]))
+                        for row in rows
+                    ],
                 )
         finally:
             conn.close()
         return len(rows)
 
-    async def check_jev_async(self) -> None:
-        await asyncio.to_thread(self.check_jev)
+    async def check_limit_async(self) -> None:
+        await asyncio.to_thread(self.check_limit)
 
-    async def record_jev_async(self, *, subscription_ids: Sequence[int], **usage: int) -> None:
-        await asyncio.to_thread(lambda: self.record_jev(subscription_ids=subscription_ids, **usage))
+    async def record_request_async(self, *, source: str, subscription_ids: Sequence[int], **usage: int) -> None:
+        await asyncio.to_thread(lambda: self.record_request(source=source, subscription_ids=subscription_ids, **usage))
 
     # Projections of the ledger
 
@@ -233,23 +255,37 @@ class Budget:
         finally:
             conn.close()
 
-    def jev_requests(self, after: Mark, upto: Mark) -> JevRequests:
-        """Jev requests logged after `after` and up to `upto`, with what they cost."""
+    def decider_requests(self, after: Mark, upto: Mark) -> list[DeciderRequests]:
+        """Requests logged after `after` and up to `upto`, per decider that made any, with what they cost."""
+        marks = ",".join("?" * len(DECIDERS))
         conn = connect(self._db_path)
         try:
             usage = conn.execute(
-                "SELECT count(*) AS requests, coalesce(sum(round = 2), 0) AS photo_requests, "
+                "SELECT source, count(*) AS requests, coalesce(sum(round = 2), 0) AS photo_requests, "
                 "coalesce(sum(photos), 0) AS photos, coalesce(sum(input_tokens), 0) AS tokens "
-                "FROM jev_usage WHERE id > ? AND id <= ?",
-                (after.jev_request_id, upto.jev_request_id),
-            ).fetchone()
-            nano = conn.execute(
-                "SELECT coalesce(sum(nano_usd), 0) FROM spend WHERE source = ? AND request_id > ? AND request_id <= ?",
-                (JEV, after.jev_request_id, upto.jev_request_id),
-            ).fetchone()[0]
+                "FROM jev_usage WHERE id > ? AND id <= ? GROUP BY source ORDER BY source",
+                (after.request_id, upto.request_id),
+            ).fetchall()
+            nano = dict(
+                conn.execute(
+                    f"SELECT source, sum(nano_usd) FROM spend WHERE source IN ({marks}) "
+                    "AND request_id > ? AND request_id <= ? GROUP BY source",
+                    (*DECIDERS, after.request_id, upto.request_id),
+                ).fetchall()
+            )
         finally:
             conn.close()
-        return JevRequests(usage["requests"], usage["photo_requests"], usage["photos"], usage["tokens"], nano)
+        return [
+            DeciderRequests(
+                row["source"],
+                row["requests"],
+                row["photo_requests"],
+                row["photos"],
+                row["tokens"],
+                nano.get(row["source"], 0),
+            )
+            for row in usage
+        ]
 
     def charges(self, after: Mark, upto: Mark) -> list[Charge]:
         """What the ledger charged after `after` and up to `upto`, per user and subscription."""

@@ -1,4 +1,4 @@
-"""JevDecider: question building, answer reading and error mapping, against real SDK response models."""
+"""System One questions and answers, and JevDecider, against real SDK response models."""
 
 import asyncio
 from pathlib import Path
@@ -7,14 +7,8 @@ import pytest
 from typesafe_sdk import Image, SystemOneResponse
 
 from barabot.core.db import migrate
-from barabot.domains.budget import START, Budget, BudgetExhausted
-from barabot.domains.processor.jev import (
-    IMAGES_HEADER,
-    JEV_IMAGES,
-    MAX_QUESTIONS,
-    JevDecider,
-    build_questions,
-)
+from barabot.domains.budget import JEV, START, Budget, BudgetExhausted
+from barabot.domains.processor.jev import IMAGES_HEADER, JEV_IMAGES, MAX_QUESTIONS, JevDecider
 from barabot.domains.processor.matching import (
     DeciderUnavailable,
     Decision,
@@ -22,6 +16,7 @@ from barabot.domains.processor.matching import (
     Subscription,
     is_transient,
 )
+from barabot.domains.processor.systemone import build_questions
 
 RENT = Subscription(1, "сдаёт жильё", "ищет жильё, продаёт что-то или пишет о другом", "квартира с балконом")
 RENT_2 = Subscription(2, "сдаёт жильё", "ищет жильё, продаёт что-то или пишет о другом", "квартира у метро")
@@ -33,13 +28,13 @@ def dump(question) -> dict:
 
 
 def test_identical_author_roles_are_asked_once():
-    questions, author_key = build_questions([RENT, RENT_2, OUTAGE])
+    questions, author_key = build_questions([RENT, RENT_2, OUTAGE], MAX_QUESTIONS)
     assert list(questions) == ["author_0", "sub_1", "sub_2", "author_1", "sub_3"]
     assert author_key == {1: "author_0", 2: "author_0", 3: "author_1"}
 
 
 def test_author_not_becomes_the_false_description_only_when_given():
-    questions, _ = build_questions([RENT, OUTAGE])
+    questions, _ = build_questions([RENT, OUTAGE], MAX_QUESTIONS)
     assert dump(questions["author_0"]) == {
         "instructions": "The message author сдаёт жильё",
         "criteria": {"false": "ищет жильё, продаёт что-то или пишет о другом"},
@@ -48,7 +43,7 @@ def test_author_not_becomes_the_false_description_only_when_given():
 
 
 def test_subscription_question_is_the_query_with_three_options():
-    questions, _ = build_questions([RENT])
+    questions, _ = build_questions([RENT], MAX_QUESTIONS)
     assert dump(questions["sub_1"]) == {
         "instructions": "The message fits this request: квартира с балконом",
         "criteria": {"fits": None, "does_not_fit": None, "unclear": "not enough information to decide"},
@@ -57,16 +52,18 @@ def test_subscription_question_is_the_query_with_three_options():
 
 def test_too_many_questions_are_refused_before_the_request():
     subs = [Subscription(i, f"роль {i}", None, "q") for i in range(MAX_QUESTIONS // 2 + 1)]
-    with pytest.raises(ValueError, match="Jev limit"):
-        build_questions(subs)
+    with pytest.raises(ValueError, match="limit of 400"):
+        build_questions(subs, MAX_QUESTIONS)
 
 
 class FakeClient:
     def __init__(self):
         self.requests = []
 
-    async def system_one(self, *, state, questions, model, extra_headers):
-        self.requests.append({"state": state, "questions": questions, "model": model, "headers": extra_headers})
+    async def system_one(self, *, state, questions, model, extra_headers=None, extra_body=None):
+        self.requests.append(
+            {"state": state, "questions": questions, "model": model, "headers": extra_headers, "body": extra_body}
+        )
         answers = {"author_0": {"type": "noul", "noul": 0.97}}
         for name in questions:
             if name.startswith("sub_"):
@@ -88,7 +85,7 @@ class FakeClient:
 def budget(tmp_path: Path) -> Budget:
     db = tmp_path / "barabot.sqlite"
     migrate(db)
-    return Budget(db, jev_limit_usd=1.0, jev_price_per_m_input=1.0)
+    return Budget(db, active=JEV, limit_usd=1.0, prices={JEV: 1.0})
 
 
 def test_every_request_is_charged_to_the_subscriptions_it_checked(budget):
@@ -99,7 +96,9 @@ def test_every_request_is_charged_to_the_subscriptions_it_checked(budget):
 
 
 def test_an_exhausted_budget_stops_requests(budget):
-    budget.record_jev(subscription_ids=[1], round=1, questions=1, photos=0, input_tokens=1_000_000, output_tokens=0)
+    budget.record_request(
+        source=JEV, subscription_ids=[1], round=1, questions=1, photos=0, input_tokens=1_000_000, output_tokens=0
+    )
     client = FakeClient()
     with pytest.raises(BudgetExhausted):
         asyncio.run(JevDecider(client, budget).decide("Сдаю", [RENT]))

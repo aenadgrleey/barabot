@@ -6,7 +6,7 @@ the scraper bumps and whose content and `version` processing writes,
 `subscriptions` with their `chats` written by the bot, and `matches`, the
 decision processing makes for every listing version and subscription,
 and `deliveries`, what the bot has shown each user. `jev_usage` logs every
-Jev request and `spend` charges it to users. The `oauth_*` tables
+decision-model request, Jev or SubQ, and `spend` charges it to users. The `oauth_*` tables
 belong to the MCP connector. A `chats` row named by a folder link becomes
 `expanded`; the chats extracted from it are rows with `parent_id` set.
 
@@ -202,10 +202,12 @@ CREATE TABLE IF NOT EXISTS oauth_tokens (
 );
 CREATE INDEX IF NOT EXISTS oauth_tokens_by_grant ON oauth_tokens (grant_id);
 
--- One row per request to the decision model, for the spend limit and digests.
+-- One row per request to a decision model, for the spend limit and digests.
+-- The name predates SubQ; `source` says which model ('jev', 'subq').
 CREATE TABLE IF NOT EXISTS jev_usage (
     id            INTEGER PRIMARY KEY,
     at            TEXT    NOT NULL DEFAULT (datetime('now')),
+    source        TEXT    NOT NULL DEFAULT 'jev',
     round         INTEGER NOT NULL,
     questions     INTEGER NOT NULL,
     photos        INTEGER NOT NULL,
@@ -215,7 +217,7 @@ CREATE TABLE IF NOT EXISTS jev_usage (
 
 -- Spend ledger, see barabot/domains/budget. One row per paid request and
 -- subscription it served, append-only.
---   source      what was paid for: 'jev' (request_id is jev_usage.id)
+--   source      what was paid for: 'jev' or 'subq' (request_id is jev_usage.id)
 --   user_id     the subscription's user; NULL for spend from before the ledger
 --   nano_usd    the share in 1e-9 USD, priced when the row was written
 CREATE TABLE IF NOT EXISTS spend (
@@ -239,6 +241,7 @@ _ADDED_COLUMNS = {
     "matches": {"p_fits": "REAL NOT NULL DEFAULT 0", "subscription_revision": "INTEGER NOT NULL DEFAULT 1"},
     "subscriptions": {"revision": "INTEGER NOT NULL DEFAULT 1"},
     "chats": {"username": "TEXT", "photo": "TEXT", "details_at": "TEXT"},
+    "jev_usage": {"source": "TEXT NOT NULL DEFAULT 'jev'"},
 }
 
 

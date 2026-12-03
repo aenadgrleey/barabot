@@ -1,0 +1,75 @@
+"""`SubqDecider`: the System One decider on Subquadratic's SubQ Snap.
+
+SubQ's Decisions API (docs.subq.ai/endpoints/decisions-api) is the same
+`POST /v1/systemone` as Jev, with Bearer auth and the same question and
+answer shapes, so the TypeSafe SDK talks to it with SubQ's base URL.
+Two differences matter here:
+
+- Photos go in a top-level `images` array as base64 with a media type, not
+  in the state. The SDK has no field for that, so they travel in
+  `extra_body`.
+- At most 128 questions per request, against Jev's 400.
+
+Request compression is off: SubQ does not document zstd bodies.
+"""
+
+from __future__ import annotations
+
+import base64
+import mimetypes
+from collections.abc import Sequence
+from pathlib import Path
+from typing import Any
+
+import httpx2
+from typesafe_sdk import AsyncTypeSafeClient
+
+from barabot.core.images import ImageSpec
+from barabot.domains.budget import SUBQ, Budget
+from barabot.domains.processor.systemone import SystemOneDecider
+
+BASE_URL = "https://api.subq.ai"  # the SDK appends /v1/systemone
+MODEL = "subq-snap-1.2"  # pinned; the alias subq-snap-latest moves
+MAX_QUESTIONS = 128
+PRICE_PER_M_INPUT = 0.04  # USD, docs.subq.ai models page; output is free
+
+# SubQ states no side or pixel minimum, only bytes: 4 MiB per image, 8 MiB in
+# total, 4 images; it suggests downscaling above about 1.6 megapixels. The
+# 800 px target is Jev's, kept so the two models see the same photos.
+SUBQ_IMAGES = ImageSpec(
+    min_side=1,
+    max_side=4096,
+    min_pixels=1,
+    max_pixels=1_600_000,
+    target_long_side=800,
+    max_images=4,
+)
+
+MEDIA_TYPES = {"image/jpeg", "image/png", "image/webp"}
+
+
+def make_client(api_key: str, transport: httpx2.AsyncBaseTransport | None = None) -> AsyncTypeSafeClient:
+    """`transport` replaces the network, for tests."""
+    return AsyncTypeSafeClient(api_key=api_key, base_url=BASE_URL, compression=False, transport=transport)
+
+
+def encode_image(path: Path) -> dict[str, str]:
+    media_type = mimetypes.guess_type(path.name)[0] or "image/jpeg"  # Telegram photos are JPEG
+    if media_type not in MEDIA_TYPES:
+        raise ValueError(f"SubQ accepts PNG, JPEG or WebP, not {media_type} ({path.name})")
+    return {"mediaType": media_type, "base64": base64.b64encode(path.read_bytes()).decode("ascii")}
+
+
+class SubqDecider(SystemOneDecider):
+    source = SUBQ
+    price_per_m_input = PRICE_PER_M_INPUT
+    images = SUBQ_IMAGES
+    max_questions = MAX_QUESTIONS
+
+    def __init__(self, client: AsyncTypeSafeClient, budget: Budget, model: str = MODEL) -> None:
+        super().__init__(client, budget, model)
+
+    def _request(self, text: str, photos: Sequence[Path]) -> dict[str, Any]:
+        if not photos:
+            return {"state": {"text": text}}
+        return {"state": {"text": text}, "extra_body": {"images": [encode_image(path) for path in photos]}}

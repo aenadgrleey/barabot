@@ -37,7 +37,7 @@ Set `TELEGRAM_BACKEND` in `config/.env`. An exported environment variable takes 
 | `config/.env` | Deployment mode (`BARABOT_ENV=develop` or `prod`), Telegram backend, chat IDs, backfill depth and log level |
 | `config/telegram.env` | `API_ID` and `API_HASH` of the Telegram application from [my.telegram.org](https://my.telegram.org). Required: the bot connects with them, and a local scraper session uses them too. An older `scraper.env` is renamed to it on start |
 | `config/scraper.session` | Authorized local Telethon session |
-| `config/processor.env` | `TYPESAFE_API_KEY` for subscription matching |
+| `config/processor.env` | The key of the decision model that matches subscriptions: `TYPESAFE_API_KEY` for Jev, the default, or `SUBQ_API_KEY` with `DECIDER=subq` for SubQ Snap |
 | `config/web.env` | Web server for the MCP connector and the Mini App: `PUBLIC_URL`, `WEB_PORT`. Required |
 | `config/mcp.env` | MCP connector login: `TELEGRAM_LOGIN_CLIENT_ID`, `TELEGRAM_LOGIN_CLIENT_SECRET`. Required |
 | `config/bot.token` | Verified BotFather token |
@@ -63,7 +63,7 @@ A listing matches when Jev gives the author role at least 0.6 and answers `fits`
 
 ## Spend
 
-Every Jev request is charged to the users whose subscriptions it checked, in the `spend` table. One request checks a listing against every subscription of its chat, so its cost is split equally between those subscriptions; a user with two of them pays two shares. Amounts are nano-dollars priced with `JEV_PRICE_PER_M_INPUT` when the request is made, so a new price does not reprice history. `JEV_BUDGET_USD` limits the ledger's Jev total, and the hourly digest lists every user charged in the hour with their subscriptions and chats. One `Budget` instance, built in `__main__`, is injected into everything that pays or reports on spend. Requests from before the ledger are charged to no user on the first start. See [barabot/domains/budget](barabot/domains/budget).
+Every decider request, Jev or SubQ, is charged to the users whose subscriptions it checked, in the `spend` table. One request checks a listing against every subscription of its chat, so its cost is split equally between those subscriptions; a user with two of them pays two shares. Amounts are nano-dollars priced when the request is made at the decider's price per million input tokens, set in code ($0.042 for Jev, $0.04 for SubQ Snap), so a new price does not reprice history. `DECIDER_BUDGET_USD` limits what the active decider has spent, so each model counts its own spend; the digest and `python -m barabot spend` show each decider separately, and the hourly digest lists every user charged in the hour with their subscriptions and chats. One `Budget` instance, built in `__main__`, is injected into everything that pays or reports on spend. Requests from before the ledger are charged to no user on the first start. See [barabot/domains/budget](barabot/domains/budget).
 
 ```bash
 python -m barabot spend --days 7    # total, per day and per user

@@ -17,8 +17,9 @@ subscriptions in the request pays two shares.
 
 Rows with `user_id` NULL hold spend recorded before the ledger existed.
 
-Sources:
-    jev    a TypeSafe Jev request; request_id is jev_usage.id
+Sources, each a decision-model request; request_id is jev_usage.id:
+    jev    TypeSafe Jev
+    subq   Subquadratic SubQ Snap
 """
 
 from __future__ import annotations
@@ -29,6 +30,8 @@ from collections.abc import Sequence
 NANO_PER_USD = 1_000_000_000
 
 JEV = "jev"
+SUBQ = "subq"
+DECIDERS = (JEV, SUBQ)
 
 
 def to_usd(nano: int) -> float:
