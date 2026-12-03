@@ -1,4 +1,4 @@
-"""ListingProcessor on a real DBOS with SQLite in tmp_path, and a fake Jev.
+"""ListingProcessor on a real DBOS with SQLite in tmp_path, and a fake decider.
 
 The debounce is shortened to keep the suite fast; queue polling is 0.2 s.
 FakeDecider answers by rules and records every call, so the tests see
@@ -10,16 +10,14 @@ import json
 from datetime import UTC, datetime
 from pathlib import Path
 
-import httpx2
 from dbos import DBOS, SetWorkflowID
-from typesafe_sdk import TypeSafeBadRequestError
 
 from barabot.core import durable
 from barabot.core.db import ListingKey, connect, migrate
 from barabot.domains.bot import subscriptions
 from barabot.domains.bot.notifier import Notifier
 from barabot.domains.processor.listing import ListingProcessor
-from barabot.domains.processor.matching import Decision
+from barabot.domains.processor.matching import Decision, PhotosRejected
 from barabot.domains.scraper.ingest import MessageIngest
 from barabot.domains.scraper.model.event import DeletedMessages, SeenMessage
 
@@ -51,7 +49,7 @@ class FakeDecider:
     async def decide(self, text, subs, photos=()):
         self.calls.append((text, [s.id for s in subs], [Path(p).name for p in photos]))
         if photos and self.reject_photos:
-            raise TypeSafeBadRequestError(400, {"detail": "image rejected"}, httpx2.Headers())
+            raise PhotosRejected("image rejected")
         answers = self.photo_answers if photos else self.text_answers
         return [Decision(s.id, 0.95, answers.get(s.query, "does_not_fit"), 0.9, 2 if photos else 1) for s in subs]
 

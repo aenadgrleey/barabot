@@ -31,7 +31,7 @@ FROM matches m
 WHERE m.album = 1 AND m.round = 2;
 ```
 
-`JevDecider` also logs `Sending 4 of N photos to Jev` each time it truncates: `journalctl -u barabot | grep "photos to Jev"`.
+The decider also logs `Sending 4 of N photos to jev` (or `to subq`) each time it truncates: `journalctl -u barabot | grep "photos to"`.
 
 **Fix options**, to choose after the numbers:
 
@@ -41,6 +41,8 @@ WHERE m.album = 1 AND m.round = 2;
 
 ## Other known gaps
 
+- **Thresholds are tuned on Jev.** `AUTHOR_MIN` and `FITS_MIN` in `processor/matching.py` apply to every decider. SubQ Snap may spread its probabilities differently; check its matches near the thresholds before trusting them. `matches` does not record which model decided; tell them apart by `decided_at` and the time `DECIDER` changed.
+
 - **Media is never cleaned up.** The scraper downloads every photo of every album, including the ones Jev never sees. Two busy chats produced about 60 MB in the first minutes of backfill, a few hundred MB a day. Fix: delete files of decided versions after a retention period, or download only the first `max_images` photos of an album.
 - **Forum topics are ignored.** @serbska_baraholka is a forum; the topic (for example "sell" vs "buy" vs chat) is not passed to Jev. Some messages there are just a link to another post in the topic, which Jev answers as unclear.
 - **Answers jump near the thresholds.** Repeating the same request gives the same answer (mean change 0.003), and other questions in the request do not change it, but single answers sometimes jump by up to 0.2. Matches close to `FITS_MIN` or `AUTHOR_MIN` can flip when a listing is re-checked.
@@ -49,7 +51,7 @@ WHERE m.album = 1 AND m.round = 2;
 - **Photo download through tgmux is untested on live Telegram.** The gateway policy allows `upload.GetFile`, but downloads from another Telegram data center have not been tried. Measure: `Could not download photo` warnings in the log and the share of photo descriptors without a `file`.
 - **Only Telegram's stored sizes can be sent.** With the 280 px minimum side, Telegram's "x" (800 px) is usually the only usable size. Trying a cheaper size such as 512 px needs resizing (Pillow).
 - **Most attribute subscriptions trigger the photo round.** "Квартира с огромными окнами" is `unclear` for almost every rental without that word, so the photo round runs for nearly every listing, even for attributes a photo cannot show ("можно с собакой"). Fix: ask once per subscription whether its query can be checked on a photo, and only those trigger round 2.
-- **More than 400 questions in one request fail the run.** `build_questions` raises when a chat's subscriptions plus author roles exceed Jev's limit. Fix: split into several requests.
+- **More questions than the model takes in one request fail the run.** `build_questions` raises when a chat's subscriptions plus author roles exceed the model's limit: 400 for Jev, 128 for SubQ Snap. Fix: split into several requests.
 - **New subscriptions only see new listings.** Nothing re-checks listings posted before the subscription was created.
 - **`author_not` is written by hand.** It is what separates mirror roles (landlord and tenant), so a subscription without it can match the wrong side. The agent mode should write it when the subscription is created.
 - **Thresholds come from synthetic data.** `AUTHOR_MIN = 0.6`, the prompts and the image target were tuned on about 25 hand-written messages. The first real-chat run should check them, with the bench in agent-home `.experiments/barabot-jev-spike`.

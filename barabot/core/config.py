@@ -72,6 +72,38 @@ class McpConfig:
     login_client_secret: str
 
 
+@dataclass(frozen=True)
+class DeciderConfig:
+    """The decision model that matches subscriptions, from config/processor.env."""
+
+    name: str  # DECIDER: "jev" (TypeSafe Jev, the default) or "subq" (SubQ Snap)
+    api_key: str  # TYPESAFE_API_KEY for jev, SUBQ_API_KEY for subq
+    model: str | None = None  # DECIDER_MODEL, such as subq-snap-latest; None: the decider's pinned model
+
+
+DECIDER_KEYS = {"jev": "TYPESAFE_API_KEY", "subq": "SUBQ_API_KEY"}
+
+
+def _decider() -> DeciderConfig:
+    name = os.getenv("DECIDER", "").strip() or "jev"
+    if name not in DECIDER_KEYS:
+        raise RuntimeError(f"DECIDER must be one of {', '.join(DECIDER_KEYS)}, got {name!r}")
+    model = os.getenv("DECIDER_MODEL", "").strip() or None
+    return DeciderConfig(name=name, api_key=_required(DECIDER_KEYS[name]), model=model)
+
+
+@dataclass(frozen=True)
+class DrafterConfig:
+    """The model that turns a /addsub request into subscription texts, from config/drafter.env. Required."""
+
+    name: str  # DRAFTER: the provider, "openrouter" (the default)
+    model: str | None  # DRAFTER_MODEL: the model on that provider; None is the provider's default
+    api_key: str  # OPENROUTER_API_KEY for openrouter
+
+
+DRAFTER_KEYS = {"openrouter": "OPENROUTER_API_KEY"}
+
+
 def _file_value(name: str, file: str, readme: str) -> str:
     value = os.getenv(name, "").strip()
     if not value:
@@ -108,6 +140,17 @@ def _mcp() -> McpConfig:
     )
 
 
+def _drafter() -> DrafterConfig:
+    name = os.getenv("DRAFTER", "").strip() or "openrouter"
+    if name not in DRAFTER_KEYS:
+        raise RuntimeError(f"DRAFTER must be one of {', '.join(DRAFTER_KEYS)}, got {name!r}")
+    return DrafterConfig(
+        name=name,
+        model=os.getenv("DRAFTER_MODEL", "").strip() or None,
+        api_key=_file_value(DRAFTER_KEYS[name], "drafter.env", "Adding subscriptions in the bot"),
+    )
+
+
 @dataclass(frozen=True)
 class Config:
     bot_token_path: ClassVar[Path] = PROJECT_ROOT / "config" / "bot.token"
@@ -119,12 +162,12 @@ class Config:
     watch_chats: list[int]
     log_level: str
     backfill_hours: int
-    typesafe_api_key: str
-    jev_budget_usd: float | None  # hard spend limit on Jev; None = unlimited
-    jev_price_per_m_input: float  # USD per million input tokens, used to compute spend
+    decider: DeciderConfig
+    budget_usd: float | None  # DECIDER_BUDGET_USD: hard limit on the active decider's spend; None = unlimited
     stats_interval_minutes: int  # digest period; 0 turns the digest off
     web: WebConfig
     mcp: McpConfig
+    drafter: DrafterConfig
 
     scraper_session_path: Path = field(default_factory=lambda: PROJECT_ROOT / "config" / "scraper.session")
     bot_session_path: Path = field(default_factory=lambda: PROJECT_ROOT / "config" / "bot.session")
@@ -140,9 +183,14 @@ def _validate_api_hash(value: str) -> None:
         raise RuntimeError("API_HASH must be 32 hex characters (get it from https://my.telegram.org)")
 
 
-def _price() -> float:
-    price = _float("JEV_PRICE_PER_M_INPUT", None)
-    return 0.042 if price is None else price
+def _budget_usd() -> float | None:
+    if os.getenv("JEV_BUDGET_USD") is not None or os.getenv("JEV_PRICE_PER_M_INPUT") is not None:
+        raise RuntimeError(
+            "JEV_BUDGET_USD is now DECIDER_BUDGET_USD and limits the active decider; "
+            "JEV_PRICE_PER_M_INPUT is gone, each decider carries its price in code. "
+            "Rename the first and remove the second in config/.env."
+        )
+    return _non_negative(_float("DECIDER_BUDGET_USD", None), "DECIDER_BUDGET_USD")
 
 
 def _non_negative(value, name: str):
@@ -159,6 +207,7 @@ def load() -> Config:
     load_dotenv(PROJECT_ROOT / "config" / "processor.env", override=False)
     load_dotenv(PROJECT_ROOT / "config" / "web.env", override=False)
     load_dotenv(PROJECT_ROOT / "config" / "mcp.env", override=False)
+    load_dotenv(PROJECT_ROOT / "config" / "drafter.env", override=False)
     load_dotenv(PROJECT_ROOT / "config" / ".env", override=False)
 
     raw_environment = os.getenv("BARABOT_ENV", "").strip()
@@ -190,10 +239,10 @@ def load() -> Config:
         watch_chats=_list("WATCH_CHATS"),
         log_level=log_level,
         backfill_hours=backfill_hours,
-        typesafe_api_key=_required("TYPESAFE_API_KEY"),
-        jev_budget_usd=_non_negative(_float("JEV_BUDGET_USD", None), "JEV_BUDGET_USD"),
-        jev_price_per_m_input=_non_negative(_price(), "JEV_PRICE_PER_M_INPUT"),
+        decider=_decider(),
+        budget_usd=_budget_usd(),
         stats_interval_minutes=_non_negative(_int("STATS_INTERVAL_MINUTES", 60), "STATS_INTERVAL_MINUTES"),
         web=_web(),
         mcp=_mcp(),
+        drafter=_drafter(),
     )

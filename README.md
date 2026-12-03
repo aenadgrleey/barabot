@@ -37,9 +37,10 @@ Set `TELEGRAM_BACKEND` in `config/.env`. An exported environment variable takes 
 | `config/.env` | Deployment mode (`BARABOT_ENV=develop` or `prod`), Telegram backend, chat IDs, backfill depth and log level |
 | `config/telegram.env` | `API_ID` and `API_HASH` of the Telegram application from [my.telegram.org](https://my.telegram.org). Required: the bot connects with them, and a local scraper session uses them too. An older `scraper.env` is renamed to it on start |
 | `config/scraper.session` | Authorized local Telethon session |
-| `config/processor.env` | `TYPESAFE_API_KEY` for subscription matching |
+| `config/processor.env` | The key of the decision model that matches subscriptions: `TYPESAFE_API_KEY` for Jev, the default, or `SUBQ_API_KEY` with `DECIDER=subq` for SubQ Snap |
 | `config/web.env` | Web server for the MCP connector and the Mini App: `PUBLIC_URL`, `WEB_PORT`. Required |
 | `config/mcp.env` | MCP connector login: `TELEGRAM_LOGIN_CLIENT_ID`, `TELEGRAM_LOGIN_CLIENT_SECRET`. Required |
+| `config/drafter.env` | The model that drafts subscriptions in the bot: `DRAFTER`, `DRAFTER_MODEL` and the provider's key. Required |
 | `config/bot.token` | Verified BotFather token |
 | `config/bot.session` | The bot's Telethon session, created on first start |
 
@@ -47,7 +48,7 @@ To replace the TypeSafe key, run `python -m barabot processor configure`. For un
 
 ## Subscriptions
 
-A subscription has three parts, all in plain words. `author` is what the author of a wanted message does, `query` is what the message is about, and the optional `author-not` names the role that must not match. Without it Jev confuses roles that share a topic, such as landlord and tenant. A subscription only sees the chats it lists. Until the bot manages subscriptions, use the CLI:
+A subscription has three parts, all in plain words. `author` is what the author of a wanted message does, `query` is what the message is about, and the optional `author-not` names the role that must not match. Without it Jev confuses roles that share a topic, such as landlord and tenant. A subscription only sees the chats it lists. Users add subscriptions in the bot with `/addsub` (see [below](#adding-subscriptions-in-the-bot)) or from their own agent through the [MCP connector](#mcp-connector). The CLI is an admin tool:
 
 ```bash
 python -m barabot subscription add --user 123456789 --chat -1001234567890 \
@@ -61,9 +62,28 @@ A chat reference may also be a shared folder link of the form `t.me/addlist/<slu
 
 A listing matches when Jev gives the author role at least 0.6 and answers `fits` for the query. Every check, matched or not, is stored in `matches` with the probabilities, so you can see why a listing was or was not sent.
 
+## Adding subscriptions in the bot
+
+`/addsub` asks the user what they are looking for, in their own words. A model from `config/drafter.env`, by default `xiaomi/mimo-v2.6-flash` on [OpenRouter](https://openrouter.ai) with reasoning off and a strict JSON schema, turns that into `author`, `author_not` and `query`, or asks one question when it cannot tell whether the user wants offers or requests. The bot shows the proposal with Confirm and Cancel. Another message while the proposal is shown refines it. Then the user sends chats as @usernames, t.me links or folder links, several per message, or taps chats from their earlier subscriptions; Save stores the subscription through `BarabotApi` and offers the Mini App. `/addsub flat in Prague` starts with that description, and the Mini App's "Add subscription" opens the bot with `?start=addsub`.
+
+The model sees only the current draft and the turns since the last proposal, at most two questions and their answers, so a draft does not grow with refinements. The bot refuses messages over 500 characters and proposals with an author over 100 or a query over 300 characters. A draft lives in `drafts`, one per user, and expires after 24 hours. Only the newest bot message of a draft has working buttons. `/mcp` gives the connector address, and `/start` lists the commands. The code is in [barabot/domains/bot](barabot/domains/bot): `addsub.py` is the flow, `drafts.py` the storage, and `drafter/` turns words into a subscription. The prompt, the schema and the charge live in `drafter/__init__.py`; the provider is one `Model` class, `drafter/openrouter.py`.
+
+Setup: create a key at [openrouter.ai/keys](https://openrouter.ai/keys) and write `config/drafter.env`:
+
+```bash
+OPENROUTER_API_KEY=sk-or-...
+# Optional. DRAFTER picks the provider, openrouter is the default and the only one so far.
+# DRAFTER_MODEL picks the model on it; empty means xiaomi/mimo-v2.6-flash.
+# The model must support structured outputs, or every request fails.
+DRAFTER=openrouter
+DRAFTER_MODEL=
+```
+
+Barabot does not start without the provider's key. A new provider is a `Model` class in `drafter/`, a name and its key in `DRAFTER_KEYS` in `core/config.py`, and a case in `_build_drafter` in `__main__.py`.
+
 ## Spend
 
-Every Jev request is charged to the users whose subscriptions it checked, in the `spend` table. One request checks a listing against every subscription of its chat, so its cost is split equally between those subscriptions; a user with two of them pays two shares. Amounts are nano-dollars priced with `JEV_PRICE_PER_M_INPUT` when the request is made, so a new price does not reprice history. `JEV_BUDGET_USD` limits the ledger's Jev total, and the hourly digest lists every user charged in the hour with their subscriptions and chats. One `Budget` instance, built in `__main__`, is injected into everything that pays or reports on spend. Requests from before the ledger are charged to no user on the first start. See [barabot/domains/budget](barabot/domains/budget).
+Every decider request, Jev or SubQ, is charged to the users whose subscriptions it checked, in the `spend` table. One request checks a listing against every subscription of its chat, so its cost is split equally between those subscriptions; a user with two of them pays two shares. Amounts are nano-dollars priced when the request is made at the decider's price per million input tokens, set in code ($0.042 for Jev, $0.04 for SubQ Snap), so a new price does not reprice history. `DECIDER_BUDGET_USD` limits what the active decider has spent, so each model counts its own spend; the digest and `python -m barabot spend` show each decider separately, and the hourly digest lists every user charged in the hour with their subscriptions and chats. One `Budget` instance, built in `__main__`, is injected into everything that pays or reports on spend. Requests from before the ledger are charged to no user on the first start. Each `/addsub` drafting request, about $0.0002, is charged to its user with the cost the drafter's provider reports, source `draft` and no subscription; the digest lists it as the user's drafts. It has no limit, and `DECIDER_BUDGET_USD` does not count it. See [barabot/domains/budget](barabot/domains/budget).
 
 ```bash
 python -m barabot spend --days 7    # total, per day and per user
@@ -102,7 +122,7 @@ Barabot does not start without this file; `run --check` prints `mcp=<url>`. OAut
 
 ## Mini App
 
-The bot's menu button opens a Telegram Mini App at `<PUBLIC_URL>/app/` with the user's subscriptions and the status of each chat. It is read-only: its "Add subscription" button leads to the chat with the bot. The [web server](#web-server) serves it, so it needs no setup of its own; barabot sets the menu button on every start. The page identifies the user by Telegram's `initData`, checked with the bot token. The code is in [barabot/domains/miniapp](barabot/domains/miniapp).
+The bot's menu button opens a Telegram Mini App at `<PUBLIC_URL>/app/` with the user's subscriptions and the status of each chat. It is read-only: its "Add subscription" button opens the chat with the bot and starts `/addsub`. The [web server](#web-server) serves it, so it needs no setup of its own; barabot sets the menu button on every start. The page identifies the user by Telegram's `initData`, checked with the bot token. The code is in [barabot/domains/miniapp](barabot/domains/miniapp).
 
 ## Deploy
 

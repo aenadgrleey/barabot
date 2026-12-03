@@ -3,8 +3,8 @@ revision = 3
 requires-python = ">=3.11"
 resolution-markers = [
     "python_full_version >= '3.14' and sys_platform == 'emscripten'",
-    "python_full_version >= '3.12' and python_full_version < '3.14' and sys_platform == 'emscripten'",
     "python_full_version >= '3.14' and sys_platform != 'emscripten'",
+    "python_full_version >= '3.12' and python_full_version < '3.14' and sys_platform == 'emscripten'",
     "(python_full_version < '3.14' and sys_platform != 'emscripten') or (python_full_version < '3.12' and sys_platform == 'emscripten')",
 ]
 
@@ -45,6 +45,7 @@ version = "0.1.0"
 source = { virtual = "." }
 dependencies = [
     { name = "dbos" },
+    { name = "httpx2" },
     { name = "mcp" },
     { name = "python-dotenv" },
     { name = "telethon" },
@@ -67,6 +68,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "dbos", specifier = "~=3.6.0" },
+    { name = "httpx2", specifier = ">=2.16" },
     { name = "mcp", specifier = ">=1.20" },
     { name = "python-dotenv", specifier = ">=1.0.1" },
     { name = "telethon", specifier = ">=1.36.0" },

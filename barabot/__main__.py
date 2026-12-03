@@ -56,13 +56,16 @@ from barabot.core.setup_hints import (
 from barabot.core.telegram import TelegramConfigError
 from barabot.core.web import WebService
 from barabot.domains.bot.client import TelethonSender, make_bot_client
+from barabot.domains.bot.drafter import Model, ModelDrafter
+from barabot.domains.bot.drafter.openrouter import OpenRouterModel
 from barabot.domains.bot.notifier import Notifier
 from barabot.domains.bot.service import BotService
 from barabot.domains.budget import Budget
 from barabot.domains.mcp.server import build_connector, login_bot_mismatch
 from barabot.domains.miniapp import routes as miniapp
+from barabot.domains.processor import jev, subq
 from barabot.domains.processor.listing import ListingProcessor
-from barabot.domains.processor.matching import JEV_IMAGES, JevDecider
+from barabot.domains.processor.matching import Decider
 from barabot.domains.processor.stats import StatsReporter
 from barabot.domains.scraper import JoinerService, ScraperService
 from barabot.domains.scraper.ingest import MessageIngest
@@ -118,21 +121,38 @@ def _check_config() -> int:
         return 2
     print(
         f"barabot config ok: scraper={cfg.telegram.backend} watch_chats={len(cfg.watch_chats)} "
-        f"log_level={cfg.log_level} web={cfg.web.public_url} mcp={cfg.web.mcp_url}"
+        f"log_level={cfg.log_level} decider={cfg.decider.name} web={cfg.web.public_url} mcp={cfg.web.mcp_url}"
     )
     return 0
 
 
-def _build_matching(cfg: Config, budget: Budget) -> tuple[JevDecider, PhotoDownloader]:
-    """The decider and the photo downloader that suits it are chosen together.
+def _build_matching(cfg: Config, budget: Budget) -> tuple[Decider, PhotoDownloader]:
+    """The decider, and a photo downloader configured by its ImageSpec.
 
-    Switching models means changing this pair: the photo downloader gets
-    the decider's ImageSpec here, so the scraper never sees the decider.
+    DECIDER picks the model; the scraper never sees the decider, only its `images`.
     """
     from typesafe_sdk import AsyncTypeSafeClient
 
-    decider = JevDecider(AsyncTypeSafeClient(api_key=cfg.typesafe_api_key), budget)
-    return decider, PhotoDownloader(JEV_IMAGES, cfg.media_dir)
+    decider: Decider
+    if cfg.decider.name == "subq":
+        client = subq.make_client(cfg.decider.api_key)
+        decider = subq.SubqDecider(client, budget, cfg.decider.model or subq.MODEL)
+    else:
+        client = AsyncTypeSafeClient(api_key=cfg.decider.api_key)
+        decider = jev.JevDecider(client, budget, cfg.decider.model or jev.MODEL)
+    return decider, PhotoDownloader(decider.images, cfg.media_dir)
+
+
+def _build_drafter(cfg: Config, budget: Budget) -> ModelDrafter:
+    """The /addsub drafter. DRAFTER picks the provider, DRAFTER_MODEL the model on it."""
+    model: Model
+    match cfg.drafter.name:
+        case "openrouter":
+            model = OpenRouterModel(cfg.drafter.api_key, cfg.drafter.model)
+        case name:  # config.load refuses any other name
+            raise RuntimeError(f"No drafter named {name!r}")
+    log.info("Drafting subscriptions with %s on %s", model.name, cfg.drafter.name)
+    return ModelDrafter(model, budget)
 
 
 def _bot_token(cfg: Config) -> str:
@@ -145,6 +165,7 @@ def _build_services(
     photos: PhotoDownloader,
     budget: Budget,
     bot: TelethonSender,
+    drafter: ModelDrafter,
 ) -> list[Service]:
     """Construct all services. Add a new domain by adding one line here."""
     # One Telegram user session for reading and joining. ScraperService connects it,
@@ -154,7 +175,7 @@ def _build_services(
     services: list[Service] = [
         ScraperService(cfg, tg_client, MessageIngest(cfg.db_path, processor.schedule), photos),
         JoinerService(cfg.db_path, tg_client, chat_photos),
-        BotService(cfg, bot, menu_url=miniapp.page_url(cfg.web.public_url)),
+        BotService(cfg, bot, menu_url=miniapp.page_url(cfg.web.public_url), drafter=drafter),
         # Each domain builds its own app; the web server only puts them under one URL.
         WebService(
             cfg.web,
@@ -183,13 +204,15 @@ def _announce_start(cfg: Config, budget: Budget) -> None:
         conn.close()
     # The same chats the scraper reads: WATCH_CHATS and every chat the joiner has joined.
     watched = frozenset(cfg.watch_chats) | joined_chat_ids(cfg.db_path)
-    limit = f"${budget.jev_limit_usd:.2f}" if budget.jev_limit_usd else "no limit"
+    limit = f"${budget.limit_usd:.2f}" if budget.limit_usd else "no limit"
     notice(
         log,
-        "barabot up: watching %d chat(s), %d active subscription(s), Jev spend $%.3f of %s",
+        "barabot up: watching %d chat(s), %d active subscription(s), decider %s (%s), spend $%.3f of %s",
         len(watched),
         active,
-        budget.jev_spent_usd(),
+        cfg.decider.name,
+        cfg.decider.model or "pinned model",
+        budget.spent_usd(),
         limit,
     )
 
@@ -207,14 +230,16 @@ async def _run_barabot() -> None:
     stop = asyncio.Event()
     services: list[Service] = []
     dbos_up = False
-    decider: JevDecider | None = None
+    decider: Decider | None = None
+    drafter: ModelDrafter | None = None
     try:
         db.migrate(cfg.db_path)
         budget = _build_budget(cfg)
         adopted = budget.adopt_unledgered()
         if adopted:
-            log.info("Charged %d Jev request(s) from before the spend ledger to no user", adopted)
+            log.info("Charged %d decider request(s) from before the spend ledger to no user", adopted)
         decider, photos = _build_matching(cfg, budget)
+        drafter = _build_drafter(cfg, budget)
         # The bot exists, unconnected, before anything that uses it:
         # BotService connects its client, Notifier and the MCP connector send through it.
         bot = TelethonSender(make_bot_client(cfg))
@@ -225,7 +250,7 @@ async def _run_barabot() -> None:
         dbos_up = True
         await processor.open()
         await notifier.open()
-        services = _build_services(cfg, processor, photos, budget, bot)
+        services = _build_services(cfg, processor, photos, budget, bot, drafter)
 
         # Start every service before any can race. If one raises,
         # we tear down the already-started ones in reverse order.
@@ -265,6 +290,8 @@ async def _run_barabot() -> None:
             durable.shutdown()
         if decider is not None:
             await decider.aclose()
+        if drafter is not None:
+            await drafter.aclose()
         _remove_pid(cfg.pid_path)
         _release_lock(lock_fd, cfg.lock_path)
     log.info("barabot stopped cleanly")
@@ -317,17 +344,22 @@ def _subscription_command(args: argparse.Namespace) -> int:
 
 def _build_budget(cfg: Config) -> Budget:
     """The one Budget of the process; everything that pays or reports on spend gets this instance."""
-    return Budget(cfg.db_path, jev_limit_usd=cfg.jev_budget_usd, jev_price_per_m_input=cfg.jev_price_per_m_input)
+    prices = {decider.source: decider.price_per_m_input for decider in (jev.JevDecider, subq.SubqDecider)}
+    return Budget(cfg.db_path, active=cfg.decider.name, limit_usd=cfg.budget_usd, prices=prices)
 
 
 def _spend_command(args: argparse.Namespace) -> int:
     from barabot.domains.budget import to_usd
+    from barabot.domains.budget.ledger import DECIDERS
 
     cfg = _load_config_or_exit()
     db.migrate(cfg.db_path)
     budget = _build_budget(cfg)
-    limit = f"${budget.jev_limit_usd:.2f}" if budget.jev_limit_usd else "no limit"
-    print(f"total ${to_usd(budget.total_nano()):.4f}; Jev ${budget.jev_spent_usd():.4f} of {limit}")
+    limit = f"${budget.limit_usd:.2f}" if budget.limit_usd else "no limit"
+    print(f"total ${to_usd(budget.total_nano()):.4f}")
+    for source in DECIDERS:
+        spent = f"  {source} ${to_usd(budget.total_nano(source)):.4f}"
+        print(f"{spent} of {limit}, active" if source == budget.active else spent)
     print(f"\nlast {args.days} day(s):")
     for day in budget.by_day(days=args.days):
         print(f"  {day.day}  ${to_usd(day.nano_usd):.4f}")

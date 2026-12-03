@@ -15,12 +15,19 @@ _ENV_VARS = (
     "WATCH_CHATS",
     "LOG_LEVEL",
     "TYPESAFE_API_KEY",
+    "DECIDER",
+    "SUBQ_API_KEY",
+    "DECIDER_MODEL",
+    "DECIDER_BUDGET_USD",
+    "JEV_BUDGET_USD",
+    "JEV_PRICE_PER_M_INPUT",
     "PUBLIC_URL",
     "WEB_PORT",
     "MCP_PUBLIC_URL",
     "MCP_PORT",
     "TELEGRAM_LOGIN_CLIENT_ID",
     "TELEGRAM_LOGIN_CLIENT_SECRET",
+    "OPENROUTER_API_KEY",
 )
 
 
@@ -48,6 +55,7 @@ def _set_valid_environment(monkeypatch: pytest.MonkeyPatch, environment: str) ->
     monkeypatch.setenv("WEB_PORT", "8765")
     monkeypatch.setenv("TELEGRAM_LOGIN_CLIENT_ID", "1")
     monkeypatch.setenv("TELEGRAM_LOGIN_CLIENT_SECRET", "s")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "or-key")
 
 
 def test_load_merges_domain_files_before_process_fallback(
@@ -74,6 +82,9 @@ def test_load_merges_domain_files_before_process_fallback(
             "TELEGRAM_LOGIN_CLIENT_ID": "1",
             "TELEGRAM_LOGIN_CLIENT_SECRET": "s",
         },
+        project_root / "config" / "drafter.env": {
+            "OPENROUTER_API_KEY": "or-key",
+        },
         project_root / "config" / ".env": {
             "BARABOT_ENV": "develop",
             "API_ID": "99999",
@@ -94,8 +105,46 @@ def test_load_merges_domain_files_before_process_fallback(
     loaded = config.load()
 
     assert loaded.api_id == 12345
-    assert loaded.typesafe_api_key == "processor-key"
+    assert loaded.decider == config.DeciderConfig("jev", "processor-key")
     assert loaded.log_level == "WARNING"
+
+
+def test_subq_decider_needs_its_own_key_and_not_typesafes(monkeypatch: pytest.MonkeyPatch) -> None:
+    config, _ = _import_config(monkeypatch)
+    _set_valid_environment(monkeypatch, "develop")
+    monkeypatch.delenv("TYPESAFE_API_KEY")
+    monkeypatch.setenv("DECIDER", "subq")
+    with pytest.raises(RuntimeError, match="SUBQ_API_KEY is missing"):
+        config.load()
+    monkeypatch.setenv("SUBQ_API_KEY", "subq-key")
+    assert config.load().decider == config.DeciderConfig("subq", "subq-key")
+    monkeypatch.setenv("DECIDER_MODEL", "subq-snap-latest")
+    assert config.load().decider == config.DeciderConfig("subq", "subq-key", "subq-snap-latest")
+
+
+@pytest.mark.parametrize("old", ["JEV_BUDGET_USD", "JEV_PRICE_PER_M_INPUT"])
+def test_the_old_jev_budget_names_fail_the_check(monkeypatch: pytest.MonkeyPatch, old: str) -> None:
+    config, _ = _import_config(monkeypatch)
+    _set_valid_environment(monkeypatch, "develop")
+    monkeypatch.setenv(old, "5")
+    with pytest.raises(RuntimeError, match="JEV_BUDGET_USD is now DECIDER_BUDGET_USD"):
+        config.load()
+
+
+def test_decider_budget_is_the_spend_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+    config, _ = _import_config(monkeypatch)
+    _set_valid_environment(monkeypatch, "develop")
+    assert config.load().budget_usd is None
+    monkeypatch.setenv("DECIDER_BUDGET_USD", "5")
+    assert config.load().budget_usd == 5.0
+
+
+def test_unknown_decider_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    config, _ = _import_config(monkeypatch)
+    _set_valid_environment(monkeypatch, "develop")
+    monkeypatch.setenv("DECIDER", "gpt")
+    with pytest.raises(RuntimeError, match="DECIDER must be one of jev, subq"):
+        config.load()
 
 
 @pytest.mark.parametrize("raw", ["develop", "prod"])
@@ -163,6 +212,26 @@ def test_web_and_mcp_config_are_required(monkeypatch: pytest.MonkeyPatch) -> Non
     monkeypatch.setenv("WEB_PORT", "8765")
     monkeypatch.delenv("TELEGRAM_LOGIN_CLIENT_ID")
     with pytest.raises(RuntimeError, match="TELEGRAM_LOGIN_CLIENT_ID is missing.*config/mcp.env"):
+        config.load()
+
+
+def test_drafter_defaults_to_openrouter_and_its_key_is_required(monkeypatch: pytest.MonkeyPatch) -> None:
+    config, _ = _import_config(monkeypatch)
+    _set_valid_environment(monkeypatch, "prod")
+    assert config.load().drafter == config.DrafterConfig(name="openrouter", model=None, api_key="or-key")
+    monkeypatch.delenv("OPENROUTER_API_KEY")
+    with pytest.raises(RuntimeError, match="OPENROUTER_API_KEY is missing.*config/drafter.env"):
+        config.load()
+
+
+def test_drafter_provider_and_model_come_from_config(monkeypatch: pytest.MonkeyPatch) -> None:
+    config, _ = _import_config(monkeypatch)
+    _set_valid_environment(monkeypatch, "prod")
+    monkeypatch.setenv("DRAFTER", "openrouter")
+    monkeypatch.setenv("DRAFTER_MODEL", " google/gemini-3-flash ")
+    assert config.load().drafter.model == "google/gemini-3-flash"
+    monkeypatch.setenv("DRAFTER", "nope")
+    with pytest.raises(RuntimeError, match="DRAFTER must be one of openrouter, got 'nope'"):
         config.load()
 
 

@@ -1,0 +1,507 @@
+"""/addsub: chats in free text, the draft store, the drafter and its OpenRouter model, the flow and the bot's routing."""
+
+import asyncio
+import json
+from types import SimpleNamespace
+
+import httpx2
+import pytest
+
+from barabot.api import BarabotApi
+from barabot.core.config import WebConfig
+from barabot.core.db import connect, migrate
+from barabot.domains.bot import drafts, reach, subscriptions
+from barabot.domains.bot.addsub import (
+    CANCEL,
+    CHAT,
+    CONFIRM,
+    NO_CHATS,
+    SAVE,
+    STALE,
+    TOO_LONG_MESSAGE,
+    TOO_LONG_RESULT,
+    AddSubFlow,
+    Callback,
+    WebApp,
+    extract_chats,
+)
+from barabot.domains.bot.drafter import (
+    MAX_QUERY,
+    SCHEMA,
+    Completion,
+    DraftFailed,
+    ModelDrafter,
+    ModelFailed,
+    Proposal,
+    Question,
+    parse_answer,
+    system_prompt,
+)
+from barabot.domains.bot.drafter.openrouter import MODEL, OpenRouterModel, messages
+from barabot.domains.bot.drafts import Draft, Turn
+from barabot.domains.bot.service import HINT, WELCOME, BotService
+from barabot.domains.budget import JEV, Budget, BudgetExhausted
+
+USER = 42
+FLAT = Proposal("сдаёт квартиру", "ищет квартиру", "2 комнаты до 20 000 Kč")
+
+
+@pytest.fixture
+def db(tmp_path):
+    path = tmp_path / "barabot.sqlite"
+    migrate(path)
+    return path
+
+
+# --- chats in free text ---------------------------------------------------
+
+
+def test_extract_chats_finds_every_kind_and_reports_what_does_not_parse():
+    found, bad = extract_chats(
+        "Watch @Flats_Prague, https://t.me/bazar_cz/123 and t.me/+AbC-12, "
+        "also t.me/addlist/xYz and -1001234567890. Mail me at a@b.cz!"
+    )
+    assert found == [
+        "@flats_prague",
+        "@bazar_cz",
+        "https://t.me/+AbC-12",
+        "https://t.me/addlist/xYz",
+        "-1001234567890",
+    ]
+    assert bad == []
+
+
+def test_extract_chats_reports_candidates_that_are_not_chats():
+    found, bad = extract_chats("@ok_chat @abc t.me/+")
+    assert found == ["@ok_chat"]
+    assert bad == ["@abc", "t.me/+"]
+
+
+def test_extract_chats_ignores_plain_words():
+    assert extract_chats("here are my chats") == ([], [])
+
+
+# --- the draft store ------------------------------------------------------
+
+
+def test_a_draft_round_trips_and_keeps_only_the_last_turns(db):
+    dialog = tuple(Turn("user" if i % 2 == 0 else "assistant", f"t{i}") for i in range(6))
+    drafts.save(db, Draft(USER, "proposed", "a", None, "q", dialog, ("@x",), 7))
+    draft = drafts.get(db, USER)
+    assert draft == Draft(USER, "proposed", "a", None, "q", dialog[-drafts.MAX_DIALOG :], ("@x",), 7)
+    drafts.delete(db, USER)
+    assert drafts.get(db, USER) is None
+
+
+def test_an_old_draft_is_gone(db):
+    drafts.save(db, Draft(USER, "describe"))
+    conn = connect(db)
+    conn.execute("UPDATE drafts SET updated_at = datetime('now', '-25 hours')")
+    conn.close()
+    assert drafts.get(db, USER) is None
+
+
+def test_recent_chats_are_the_users_own_newest_first_without_failed_or_folder_children(db):
+    subscriptions.add(db, user_id=USER, author="a", query="q", chats=["@old_chat"])
+    subscriptions.add(db, user_id=USER, author="a", query="q", chats=["@new_chat", "@dead_chat", "t.me/addlist/f1"])
+    subscriptions.add(db, user_id=7, author="a", query="q", chats=["@someone_elses"])
+    conn = connect(db)
+    conn.execute("UPDATE chats SET status = 'failed' WHERE value = 'dead_chat'")
+    conn.execute("UPDATE chats SET title = 'New chat' WHERE value = 'new_chat'")
+    folder = conn.execute("SELECT id FROM chats WHERE kind = 'list'").fetchone()[0]
+    conn.execute("INSERT INTO chats (kind, value, parent_id) VALUES ('username', 'from_folder', ?)", (folder,))
+    conn.close()
+    recent = drafts.recent_chats(db, USER)
+    assert [chat.label for chat in recent] == ["New chat", "https://t.me/addlist/f1", "@old_chat"]
+
+
+# --- the drafter ----------------------------------------------------------
+
+PROPOSAL_JSON = json.dumps({"kind": "proposal", "question": None, "author": "a", "author_not": None, "query": "q"})
+
+
+class FakeModel:
+    """Any provider: the drafter only sees the Model protocol."""
+
+    name = "fake"
+
+    def __init__(self, *answers):
+        self.answers = list(answers)
+        self.calls = []
+
+    async def complete(self, system, turns, schema):
+        self.calls.append((system, tuple(turns), schema))
+        answer = self.answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    async def aclose(self):
+        pass
+
+
+class NoBudget:
+    async def record_draft_async(self, **_):
+        pass
+
+
+def test_the_model_sees_the_draft_and_the_dialog_since_the_last_proposal():
+    model = FakeModel(Completion(PROPOSAL_JSON, "m", 1, 1, 0))
+    dialog = [Turn("user", "квартира"), Turn("assistant", "Снять или сдать?")]
+    asyncio.run(ModelDrafter(model, NoBudget()).draft(USER, FLAT, dialog, "снять"))
+    [(system, turns, schema)] = model.calls
+    assert '"author": "сдаёт квартиру"' in system
+    assert turns == (*dialog, Turn("user", "снять"))
+    assert schema == SCHEMA
+    assert "Current draft" not in system_prompt(None)
+
+
+@pytest.mark.parametrize(
+    ("content", "expected"),
+    [
+        (
+            '{"kind": "proposal", "question": null, "author": " продаёт велосипед ", "author_not": "", "query": "шоссейный"}',
+            Proposal("продаёт велосипед", None, "шоссейный"),
+        ),
+        (
+            '{"kind": "question", "question": "Buy or sell?", "author": null, "author_not": null, "query": null}',
+            Question("Buy or sell?"),
+        ),
+    ],
+)
+def test_parse_answer(content, expected):
+    assert parse_answer(content) == expected
+
+
+@pytest.mark.parametrize(
+    "content",
+    ["not json", "[]", '{"kind": "proposal", "author": "a", "query": ""}', '{"kind": "question", "question": " "}'],
+)
+def test_parse_answer_refuses_unusable_answers(content):
+    with pytest.raises(DraftFailed):
+        parse_answer(content)
+
+
+def test_a_long_proposal_is_too_long():
+    assert Proposal("a", None, "q" * (MAX_QUERY + 1)).too_long
+    assert not FLAT.too_long
+
+
+def test_the_drafter_charges_what_the_model_reports_even_for_an_unusable_answer(db):
+    budget = Budget(db, active=JEV, limit_usd=None, prices={JEV: 1.0})
+    drafter = ModelDrafter(
+        FakeModel(Completion(PROPOSAL_JSON, "m", 10, 5, 227_000), Completion("oops", "m", 1, 1, 100_000)), budget
+    )
+    assert asyncio.run(drafter.draft(USER, None, [], "bike")) == Proposal("a", None, "q")
+    with pytest.raises(DraftFailed):
+        asyncio.run(drafter.draft(USER, None, [], "bike"))
+    [user] = budget.by_user()
+    assert (user.user_id, user.nano_usd, user.requests) == (USER, 327_000, 2)
+    conn = connect(db)
+    rows = conn.execute("SELECT source, subscription_id FROM spend").fetchall()
+    conn.close()
+    assert [tuple(row) for row in rows] == [("draft", None), ("draft", None)]
+
+
+def test_a_model_failure_is_draft_failed_and_costs_nothing(db):
+    budget = Budget(db, active=JEV, limit_usd=None, prices={JEV: 1.0})
+    with pytest.raises(DraftFailed):
+        asyncio.run(ModelDrafter(FakeModel(ModelFailed("down")), budget).draft(USER, None, [], "bike"))
+    assert budget.total_nano() == 0
+
+
+def test_an_answer_without_content_is_charged_and_draft_failed(db):
+    budget = Budget(db, active=JEV, limit_usd=None, prices={JEV: 1.0})
+    with pytest.raises(DraftFailed):
+        asyncio.run(ModelDrafter(FakeModel(Completion(None, "m", 1, 0, 5)), budget).draft(USER, None, [], "bike"))
+    assert budget.total_nano() == 5
+
+
+def test_drafting_does_not_count_toward_the_decider_limit(db):
+    budget = Budget(db, active=JEV, limit_usd=0.001, prices={JEV: 1.0})
+    drafter = ModelDrafter(FakeModel(Completion(PROPOSAL_JSON, "m", 1, 1, 5_000_000)), budget)
+    asyncio.run(drafter.draft(USER, None, [], "bike"))
+    assert budget.total_nano() == 5_000_000  # $0.005, over the $0.001 limit
+    budget.check_limit()  # matching goes on: the limit counts the active decider only
+    budget.record_request(
+        source=JEV, subscription_ids=[999], round=1, questions=1, photos=0, input_tokens=1_000, output_tokens=0
+    )
+    with pytest.raises(BudgetExhausted):
+        budget.check_limit()
+
+
+def openrouter(handler):
+    return OpenRouterModel("or-key", client=httpx2.AsyncClient(transport=httpx2.MockTransport(handler)))
+
+
+def test_openrouter_asks_for_the_schema_and_reports_the_cost():
+    requests = []
+
+    def handler(request):
+        requests.append(json.loads(request.content))
+        assert request.headers["authorization"] == "Bearer or-key"
+        return httpx2.Response(
+            200,
+            json={
+                "model": MODEL,
+                "choices": [{"message": {"content": PROPOSAL_JSON}}],
+                "usage": {"prompt_tokens": 1500, "completion_tokens": 60, "cost": 0.000227},
+            },
+        )
+
+    turns = [Turn("user", "квартира"), Turn("assistant", "Снять или сдать?"), Turn("user", "снять")]
+    completion = asyncio.run(openrouter(handler).complete("system", turns, SCHEMA))
+    assert completion == Completion(PROPOSAL_JSON, MODEL, 1500, 60, 227_000)
+    [body] = requests
+    assert body["model"] == MODEL
+    assert body["messages"] == messages("system", turns)
+    assert body["messages"][0] == {"role": "system", "content": "system"}
+    assert body["messages"][-1] == {"role": "user", "content": "снять"}
+    assert body["reasoning"] == {"effort": "none"}
+    assert body["provider"] == {"require_parameters": True}
+    assert body["response_format"]["json_schema"] == {"name": SCHEMA.name, "strict": True, "schema": SCHEMA.schema}
+
+
+def test_openrouter_failures_are_model_failed():
+    with pytest.raises(ModelFailed):
+        asyncio.run(openrouter(lambda request: httpx2.Response(502)).complete("s", [Turn("user", "x")], SCHEMA))
+
+
+def test_openrouter_without_content_still_reports_the_cost():
+    def handler(request):
+        return httpx2.Response(200, json={"choices": [], "usage": {"cost": 0.0001}})
+
+    completion = asyncio.run(openrouter(handler).complete("s", [Turn("user", "x")], SCHEMA))
+    assert (completion.content, completion.nano_usd) == (None, 100_000)
+
+
+def test_openrouter_asks_for_the_configured_model_and_prices_only_known_ones():
+    bodies = []
+
+    def handler(request):
+        bodies.append(json.loads(request.content))
+        content = {"message": {"content": PROPOSAL_JSON}}
+        return httpx2.Response(200, json={"choices": [content], "usage": {"prompt_tokens": 1_000_000}})
+
+    other = OpenRouterModel(
+        "k", "google/gemini-3-flash", client=httpx2.AsyncClient(transport=httpx2.MockTransport(handler))
+    )
+    assert other.name == "google/gemini-3-flash"
+    completion = asyncio.run(other.complete("s", [Turn("user", "x")], SCHEMA))
+    assert bodies[0]["model"] == completion.model == "google/gemini-3-flash"
+    assert completion.nano_usd == 0  # no usage.cost and no list price for this model
+    default = asyncio.run(openrouter(handler).complete("s", [Turn("user", "x")], SCHEMA))
+    assert (default.model, default.nano_usd) == (MODEL, 140_000_000)
+
+
+# --- the flow -------------------------------------------------------------
+
+
+class FakeScreen:
+    def __init__(self):
+        self.messages: dict[int, tuple[str, list]] = {}
+        self.sent: list[int] = []
+
+    async def send(self, user_id, text, keyboard=None):
+        message_id = len(self.sent) + 1
+        self.sent.append(message_id)
+        self.messages[message_id] = (text, [list(row) for row in keyboard or ()])
+        return message_id
+
+    async def edit(self, user_id, message_id, text, keyboard=None):
+        self.messages[message_id] = (text, [list(row) for row in keyboard or ()])
+
+    async def clear_keyboard(self, user_id, message_id):
+        text, _ = self.messages[message_id]
+        self.messages[message_id] = (text, [])
+
+    def last(self):
+        return self.messages[self.sent[-1]]
+
+    def with_buttons(self):
+        return [message_id for message_id, (_, keyboard) in self.messages.items() if keyboard]
+
+
+class FakeDrafter:
+    def __init__(self, *answers):
+        self.answers = list(answers)
+        self.calls = []
+
+    async def draft(self, user_id, current, dialog, message):
+        self.calls.append((current, tuple(dialog), message))
+        answer = self.answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+
+def make_flow(db, *answers):
+    screen, drafter = FakeScreen(), FakeDrafter(*answers)
+    return AddSubFlow(db, BarabotApi(db), drafter, screen, "https://barabot.example/app/"), screen, drafter
+
+
+def run(coro):
+    return asyncio.run(coro)
+
+
+def tap(flow, screen, data, message_id=None):
+    return run(flow.on_button(USER, message_id or screen.sent[-1], data))
+
+
+def test_the_whole_flow_saves_a_subscription(db):
+    flow, screen, drafter = make_flow(db, Question("Rent or rent out?"), FLAT)
+    run(flow.start(USER))
+    assert run(flow.on_text(USER, "flat in Prague"))
+    assert screen.last()[0] == "Rent or rent out?"
+    run(flow.on_text(USER, "I want to rent one"))
+    # The answer reaches the model with the question it answers.
+    assert drafter.calls[1] == (
+        None,
+        (Turn("user", "flat in Prague"), Turn("assistant", "Rent or rent out?")),
+        "I want to rent one",
+    )
+    text, keyboard = screen.last()
+    assert "Posts from: сдаёт квартиру" in text and "Not from: ищет квартиру" in text
+    assert [b.data for b in keyboard[0]] == [CONFIRM, CANCEL]
+    assert tap(flow, screen, CONFIRM) is None
+    assert "Which chats" in screen.last()[0]
+    assert tap(flow, screen, SAVE) == NO_CHATS
+    run(flow.on_text(USER, "@flats_prague and https://t.me/+Inv1te, also @no"))
+    text, _ = screen.last()
+    assert text.startswith("I couldn't read @no.")
+    assert "Chats: @flats_prague, https://t.me/+Inv1te" in text
+    assert tap(flow, screen, SAVE) is None
+    [row] = subscriptions.list_all(db, user_id=USER)
+    assert (row.author, row.author_not, row.query) == (FLAT.author, FLAT.author_not, FLAT.query)
+    assert [str(chat.ref) for chat in row.chats] == ["@flats_prague", "https://t.me/+Inv1te"]
+    text, keyboard = screen.last()
+    assert text.startswith(f"Subscription #{row.id} saved")
+    assert keyboard == [[WebApp("Open subscriptions", "https://barabot.example/app/")]]
+    assert drafts.get(db, USER) is None
+    assert screen.with_buttons() == [screen.sent[-1]]
+
+
+def test_a_message_after_a_proposal_refines_it_and_only_the_newest_buttons_work(db):
+    cheaper = Proposal(FLAT.author, FLAT.author_not, "2 комнаты до 15 000 Kč")
+    flow, screen, drafter = make_flow(db, FLAT, cheaper)
+    run(flow.start(USER, "flat in Prague"))
+    first = screen.sent[-1]
+    run(flow.on_text(USER, "cheaper, up to 15 000"))
+    assert drafter.calls[1] == (FLAT, (), "cheaper, up to 15 000")
+    assert "15 000" in screen.last()[0]
+    assert screen.with_buttons() == [screen.sent[-1]]
+    assert tap(flow, screen, CONFIRM, first) == STALE
+    assert drafts.get(db, USER).query == cheaper.query  # pyright: ignore[reportOptionalMemberAccess]
+
+
+def test_long_input_and_long_output_do_not_change_the_draft(db):
+    flow, screen, drafter = make_flow(db, Proposal("a" * 200, None, "q"))
+    run(flow.start(USER))
+    run(flow.on_text(USER, "x" * 501))
+    assert screen.last()[0] == TOO_LONG_MESSAGE
+    assert drafter.calls == []
+    run(flow.on_text(USER, "bike"))
+    assert screen.last()[0] == TOO_LONG_RESULT
+    assert drafts.get(db, USER).stage == "describe"  # pyright: ignore[reportOptionalMemberAccess]
+
+
+def test_a_model_failure_keeps_the_draft(db):
+    flow, screen, _ = make_flow(db, DraftFailed("down"), FLAT)
+    run(flow.start(USER, "flat"))
+    assert "try again" in screen.last()[0]
+    run(flow.on_text(USER, "flat"))
+    assert "Posts from" in screen.last()[0]
+
+
+def test_recent_chats_are_buttons_that_toggle(db):
+    subscriptions.add(db, user_id=USER, author="a", query="q", chats=["@flats_prague", "@bazar_cz"])
+    flow, screen, _ = make_flow(db, FLAT)
+    run(flow.start(USER, "flat"))
+    tap(flow, screen, CONFIRM)
+    text, keyboard = screen.last()
+    assert "earlier subscriptions" in text
+    labels = [row[0].text for row in keyboard[:-1]]
+    assert labels == ["@flats_prague", "@bazar_cz"]
+    flats = keyboard[0][0]
+    assert isinstance(flats, Callback) and flats.data.startswith(CHAT)
+    assert tap(flow, screen, flats.data) is None
+    text, keyboard = screen.last()
+    assert keyboard[0][0].text == "✓ @flats_prague"
+    assert "Chats: @flats_prague" in text
+    tap(flow, screen, flats.data)
+    assert screen.last()[1][0][0].text == "@flats_prague"
+    tap(flow, screen, flats.data)
+    tap(flow, screen, SAVE)
+    rows = subscriptions.list_all(db, user_id=USER)
+    assert [str(chat.ref) for chat in rows[-1].chats] == ["@flats_prague"]
+
+
+def test_someone_elses_chat_id_is_refused(db):
+    subscriptions.add(db, user_id=7, author="a", query="q", chats=["@private_one"])
+    flow, screen, _ = make_flow(db, FLAT)
+    run(flow.start(USER, "flat"))
+    tap(flow, screen, CONFIRM)
+    assert tap(flow, screen, f"{CHAT}1") == STALE
+    assert drafts.get(db, USER).chats == ()  # pyright: ignore[reportOptionalMemberAccess]
+
+
+def test_cancel_and_a_new_addsub_drop_the_draft(db):
+    flow, screen, _ = make_flow(db, FLAT)
+    run(flow.start(USER))
+    first = screen.sent[-1]
+    run(flow.start(USER))
+    assert screen.with_buttons() == [screen.sent[-1]]
+    assert tap(flow, screen, CANCEL, first) == STALE
+    tap(flow, screen, CANCEL)
+    assert drafts.get(db, USER) is None
+    assert not run(flow.on_text(USER, "flat"))
+
+
+# --- the bot's routing ----------------------------------------------------
+
+
+class FakeClient:
+    def __init__(self):
+        self.sent = []
+
+    async def send_message(self, user_id, text, **kwargs):
+        self.sent.append(text)
+        return SimpleNamespace(id=len(self.sent))
+
+    async def edit_message(self, *args, **kwargs):
+        pass
+
+
+def make_service(db, *answers):
+    client = FakeClient()
+    cfg = SimpleNamespace(db_path=db, web=WebConfig("https://barabot.example", 8765))
+    service = BotService(cfg, SimpleNamespace(client=client), "https://barabot.example/app/", FakeDrafter(*answers))  # pyright: ignore[reportArgumentType]
+    return service, client
+
+
+def test_start_welcomes_and_clears_the_unreachable_mark(db):
+    reach.mark_unreachable(db, USER, "UserIsBlockedError")
+    service, client = make_service(db)
+    run(service.handle(USER, "/start"))
+    assert client.sent == [WELCOME]
+    assert reach.unreachable_reason(db, USER) is None
+
+
+def test_commands_and_text_are_routed(db):
+    service, client = make_service(db, FLAT)
+    run(service.handle(USER, "a flat please"))
+    assert client.sent[-1] == HINT
+    run(service.handle(USER, "/mcp"))
+    assert "<code>https://barabot.example/mcp</code>" in client.sent[-1]
+    run(service.handle(USER, "/start addsub"))
+    assert client.sent[-1].startswith("What should I look for?")
+    run(service.handle(USER, "a flat please"))
+    assert "Posts from" in client.sent[-1]
+    run(service.handle(USER, "/lang"))
+    assert client.sent[-1] == WELCOME
+
+
+def test_addsub_with_text_starts_with_that_description(db):
+    service, _ = make_service(db, FLAT)
+    run(service.handle(USER, "/addsub@barabot_bot flat in Prague"))
+    assert service.addsub._drafter.calls == [(None, (), "flat in Prague")]  # pyright: ignore[reportAttributeAccessIssue]

@@ -19,6 +19,7 @@ READY_COMMAND = ".venv/bin/python -m barabot run --check"
 # No setup command writes it yet; the hint names the file and where it is described.
 WEB_HINT = "write config/web.env (README: Web server)"
 MCP_HINT = "write config/mcp.env (README: MCP connector)"
+DRAFTER_HINT = "write config/drafter.env (README: Adding subscriptions in the bot)"
 
 
 def has_local_scraper_authorization(path: Path) -> bool:
@@ -62,6 +63,8 @@ def missing_setup_commands(root: Path, transport: TelegramTransport | None = Non
         commands.append(WEB_HINT)
     if not (config_dir / "mcp.env").exists():
         commands.append(MCP_HINT)
+    if not (config_dir / "drafter.env").exists():
+        commands.append(DRAFTER_HINT)
 
     return commands
 

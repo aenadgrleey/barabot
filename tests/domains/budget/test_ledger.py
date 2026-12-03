@@ -25,6 +25,6 @@ def test_a_share_of_a_missing_subscription_is_charged_to_no_one(tmp_path):
         assert ledger.total(conn, "agent") == 0
     finally:
         conn.close()
-    budget = Budget(db, jev_limit_usd=None, jev_price_per_m_input=1.0)
+    budget = Budget(db, active=JEV, limit_usd=None, prices={JEV: 1.0})
     assert [(row.user_id, row.nano_usd) for row in budget.by_user()] == [(7, 51), (None, 50)]
     assert [day.nano_usd for day in budget.by_day(days=1)] == [101]
