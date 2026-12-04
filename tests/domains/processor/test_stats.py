@@ -39,15 +39,15 @@ def test_digest_counts_only_what_happened_since_the_previous_one(db, caplog):
     conn = connect(db)
     conn.execute("INSERT INTO messages (chat_id, msg_id, date) VALUES (-1, 1, 'x'), (-1, 2, 'x')")
     conn.close()
-    flat = subscriptions.add(
+    flat = subscriptions.save(
         db,
         user_id=111,
         author="сдаёт квартиру",
         query="квартира от 2 комнат, до 20 000 Kč в месяц, рядом с метро",
         chats=["@prague_flats", "https://t.me/+AbCdEf"],
-    )
-    bike = subscriptions.add(db, user_id=222, author="продаёт велосипед", query="горный велосипед", chats=["-1001"])
-    idle = subscriptions.add(db, user_id=222, author="продаёт стол", query="стол", chats=["-1001"])
+    ).id
+    bike = subscriptions.save(db, user_id=222, author="продаёт велосипед", query="горный велосипед", chats=["-1001"]).id
+    idle = subscriptions.save(db, user_id=222, author="продаёт стол", query="стол", chats=["-1001"]).id
     conn = connect(db)
     conn.execute("UPDATE chats SET username = 'Prague_Flats' WHERE value = 'prague_flats'")
     conn.execute("UPDATE chats SET title = 'Bikes CZ' WHERE value = '-1001'")

@@ -1,4 +1,4 @@
-"""The subscription a user is adding with /addsub, one per user, in `drafts`.
+"""The subscription a user is adding with /addsub or changing with /editsub, one per user, in `drafts`.
 
 A draft goes through three stages:
 
@@ -6,6 +6,10 @@ A draft goes through three stages:
     proposed   the model proposed author, author_not and query; the user
                confirms them or sends a change
     chats      the texts are confirmed; the user picks the chats
+
+A draft with `subscription_id` changes that subscription: it starts as
+`proposed` with the subscription's texts and the chats the user named,
+and saving updates the subscription instead of adding one.
 
 `dialog` keeps the turns since the last proposal, so an answer to the
 model's question reaches the model together with that question. It holds
@@ -21,11 +25,12 @@ Blocking; call through `asyncio.to_thread` from async code.
 from __future__ import annotations
 
 import json
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
-from barabot.core.chats import ChatRef, ChatStatus, ref_from_row
+from barabot.core.chats import ChatRef, ChatStatus, parse_chat, ref_from_row, ref_to_row
 from barabot.core.db import connect, transaction
 
 Stage = Literal["describe", "proposed", "chats"]
@@ -52,6 +57,7 @@ class Draft:
     dialog: tuple[Turn, ...] = ()
     chats: tuple[str, ...] = ()  # str(ChatRef), in the order the user added them
     keyboard_msg_id: int | None = None
+    subscription_id: int | None = None  # the subscription being changed; None adds a new one
 
 
 @dataclass(frozen=True)
@@ -88,6 +94,7 @@ def get(db_path: Path, user_id: int) -> Draft | None:
         dialog=tuple(Turn(turn["role"], turn["text"]) for turn in json.loads(row["dialog"])),
         chats=tuple(json.loads(row["chats"])),
         keyboard_msg_id=row["keyboard_msg_id"],
+        subscription_id=row["subscription_id"],
     )
 
 
@@ -99,8 +106,8 @@ def save(db_path: Path, draft: Draft) -> None:
         with transaction(conn):
             conn.execute(
                 "INSERT OR REPLACE INTO drafts "
-                "(user_id, stage, author, author_not, query, dialog, chats, keyboard_msg_id, updated_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))",
+                "(user_id, stage, author, author_not, query, dialog, chats, keyboard_msg_id, subscription_id, "
+                "updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))",
                 (
                     draft.user_id,
                     draft.stage,
@@ -110,6 +117,7 @@ def save(db_path: Path, draft: Draft) -> None:
                     json.dumps(dialog, ensure_ascii=False),
                     json.dumps(list(draft.chats), ensure_ascii=False),
                     draft.keyboard_msg_id,
+                    draft.subscription_id,
                 ),
             )
     finally:
@@ -143,3 +151,20 @@ def recent_chats(db_path: Path, user_id: int, limit: int = RECENT_CHATS) -> list
     finally:
         conn.close()
     return [RecentChat(row["id"], ref_from_row(row["kind"], row["value"]), row["title"]) for row in rows]
+
+
+def titles(db_path: Path, chats: Sequence[str]) -> dict[str, str]:
+    """Titles of the given chats, str(ChatRef), that the scraper has looked up."""
+    refs = {ref_to_row(parse_chat(chat)): chat for chat in chats}
+    if not refs:
+        return {}
+    conn = connect(db_path)
+    try:
+        rows = conn.execute(
+            "SELECT kind, value, title FROM chats WHERE title IS NOT NULL AND (kind, value) IN "
+            f"(VALUES {','.join(['(?, ?)'] * len(refs))})",
+            [part for row in refs for part in row],
+        ).fetchall()
+    finally:
+        conn.close()
+    return {refs[(row["kind"], row["value"])]: row["title"] for row in rows}

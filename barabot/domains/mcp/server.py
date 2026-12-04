@@ -216,7 +216,9 @@ def build_server(
         """Create a subscription. Confirm the texts with the user first; see the server instructions."""
         await require_bot(_user_id())
         with _api_errors():
-            row = await api.add_subscription(_user_id(), author=author, query=query, chats=chats, author_not=author_not)
+            row = await api.save_subscription(
+                _user_id(), author=author, query=query, chats=chats, author_not=author_not
+            )
         return subscription_view(row)
 
     @server.tool(annotations=ToolAnnotations(read_only_hint=False, destructive_hint=False, idempotent_hint=True))
@@ -232,7 +234,7 @@ def build_server(
         """Change some fields of a subscription; omitted fields stay as they are."""
         await require_bot(_user_id())
         with _api_errors():
-            row = await api.update_subscription(
+            row = await api.save_subscription(
                 _user_id(),
                 subscription_id,
                 author=UNSET if author is None else author,

@@ -100,11 +100,12 @@ def test_page_is_served_without_auth(client):
     assert response.status_code == 200
     assert "telegram-web-app.js" in response.text
     assert "Add subscription" in response.text
+    assert "?start=editsub-" in response.text  # the pencil opens /editsub in the bot
 
 
 def test_lists_only_the_users_own_subscriptions(client, db):
-    subscriptions.add(db, user_id=USER_ID, author="сдаёт квартиру", query="2 комнаты", chats=["@flats"])
-    subscriptions.add(db, user_id=999, author="продаёт", query="велосипед", chats=["@bikes"])
+    subscriptions.save(db, user_id=USER_ID, author="сдаёт квартиру", query="2 комнаты", chats=["@flats"])
+    subscriptions.save(db, user_id=999, author="продаёт", query="велосипед", chats=["@bikes"])
 
     response = client.get("/api/subscriptions", headers={"Authorization": "tma " + make_init_data()})
 
@@ -147,8 +148,8 @@ def test_the_language_needs_valid_init_data(client):
 
 
 def test_removes_only_the_users_own_subscription(client, db):
-    mine = subscriptions.add(db, user_id=USER_ID, author="a", query="mine", chats=["@flats"])
-    theirs = subscriptions.add(db, user_id=999, author="b", query="theirs", chats=["@bikes"])
+    mine = subscriptions.save(db, user_id=USER_ID, author="a", query="mine", chats=["@flats"]).id
+    theirs = subscriptions.save(db, user_id=999, author="b", query="theirs", chats=["@bikes"]).id
     auth = {"Authorization": "tma " + make_init_data()}
 
     assert client.delete(f"/api/subscriptions/{mine}").status_code == 401
@@ -160,8 +161,36 @@ def test_removes_only_the_users_own_subscription(client, db):
     assert [row.query for row in subscriptions.list_all(db, user_id=999, active_only=True)] == ["theirs"]
 
 
+def test_removes_one_chat_from_the_users_own_subscription(client, db):
+    mine = subscriptions.save(db, user_id=USER_ID, author="a", query="mine", chats=["@flats", "@rooms"]).id
+    theirs = subscriptions.save(db, user_id=999, author="b", query="theirs", chats=["@flats", "@bikes"]).id
+    auth = {"Authorization": "tma " + make_init_data()}
+    path = f"/api/subscriptions/{mine}/chats"
+
+    assert client.delete(path, params={"chat": "@flats"}).status_code == 401
+    assert (
+        client.delete(f"/api/subscriptions/{theirs}/chats", params={"chat": "@flats"}, headers=auth).status_code == 404
+    )
+    assert client.delete(path, params={"chat": "not a chat!"}, headers=auth).status_code == 400
+
+    response = client.delete(path, params={"chat": "https://t.me/Flats"}, headers=auth)
+    assert response.status_code == 200
+    assert [chat["chat"] for chat in response.json()["subscription"]["chats"]] == ["@rooms"]
+    # Already gone is what the user asked for.
+    again = client.delete(path, params={"chat": "@flats"}, headers=auth)
+    assert again.status_code == 200 and again.json()["subscription"]["id"] == mine
+    # The last chat cannot go on its own; the page offers to remove the subscription instead.
+    last = client.delete(path, params={"chat": "@rooms"}, headers=auth)
+    assert last.status_code == 400 and "remove the subscription" in last.json()["error"]
+
+    [row] = subscriptions.list_all(db, user_id=USER_ID, active_only=True)
+    assert [str(chat.ref) for chat in row.chats] == ["@rooms"] and row.revision == 1
+    [other] = subscriptions.list_all(db, user_id=999)
+    assert [str(chat.ref) for chat in other.chats] == ["@flats", "@bikes"]
+
+
 def test_a_removed_subscription_no_longer_opens_its_chat_photos(client, db):
-    sub = subscriptions.add(db, user_id=USER_ID, author="a", query="q", chats=["@flats"])
+    sub = subscriptions.save(db, user_id=USER_ID, author="a", query="q", chats=["@flats"]).id
     _give_photo(db, "flats", "11.jpg")
     auth = {"Authorization": "tma " + make_init_data()}
     assert client.get("/api/photos/11.jpg", headers=auth).status_code == 200
@@ -181,8 +210,8 @@ def _give_photo(db, value, name):
 
 
 def test_chat_photos_are_served_only_to_users_who_watch_the_chat(client, db):
-    subscriptions.add(db, user_id=USER_ID, author="a", query="q", chats=["@flats"])
-    subscriptions.add(db, user_id=999, author="b", query="q", chats=["@bikes"])
+    subscriptions.save(db, user_id=USER_ID, author="a", query="q", chats=["@flats"])
+    subscriptions.save(db, user_id=999, author="b", query="q", chats=["@bikes"])
     _give_photo(db, "flats", "11.jpg")
     _give_photo(db, "bikes", "22.jpg")
     auth = {"Authorization": "tma " + make_init_data()}

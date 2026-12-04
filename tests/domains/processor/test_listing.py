@@ -59,7 +59,7 @@ def run(tmp_path: Path, scenario, decider=None, subs=()):
     media = tmp_path / "media"
     migrate(db)
     for query, chats, active in subs:
-        sub_id = subscriptions.add(db, user_id=1, author="сдаёт жильё", query=query, chats=chats)
+        sub_id = subscriptions.save(db, user_id=1, author="сдаёт жильё", query=query, chats=chats).id
         if not active:
             subscriptions.deactivate(db, sub_id)
     decider = decider or FakeDecider()

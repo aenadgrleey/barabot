@@ -111,7 +111,7 @@ def msg(text, msg_id=10):
 def run(tmp_path, scenario, bot=None):
     db = tmp_path / "barabot.sqlite"
     migrate(db)
-    subscriptions.add(db, user_id=USER, author="сдаёт жильё", query="балкон", chats=[CHAT])
+    subscriptions.save(db, user_id=USER, author="сдаёт жильё", query="балкон", chats=[CHAT])
     bot = bot or FakeBot()
     notifier = Notifier(db, bot, name=tmp_path.name)
     processor = ListingProcessor(
@@ -261,7 +261,7 @@ def test_an_unreachable_user_is_not_retried_or_recorded(tmp_path):
 def test_matches_record_the_subscription_revision(tmp_path):
     async def scenario(db, ingest):
         [sub] = subscriptions.list_all(db)
-        subscriptions.update(db, sub.id, user_id=USER, author="сдаёт квартиру")
+        subscriptions.save(db, subscription_id=sub.id, user_id=USER, author="сдаёт квартиру")
         await ingest.save_message(msg("балкон"))
         assert await processed(1) == "version 1: 1 match(es)"
         conn = connect(db)
@@ -273,7 +273,7 @@ def test_matches_record_the_subscription_revision(tmp_path):
 
 def test_one_notify_tells_every_user_their_own_state(tmp_path):
     async def scenario(db, ingest):
-        subscriptions.add(db, user_id=7, author="сдаёт жильё", query="метро", chats=[CHAT])
+        subscriptions.save(db, user_id=7, author="сдаёт жильё", query="метро", chats=[CHAT])
         await ingest.save_message(msg("балкон и метро"))
         assert await processed(1) == "version 1: 2 match(es)"
         assert await notified(1) == "5 sent, 7 sent"
