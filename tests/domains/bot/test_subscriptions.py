@@ -16,9 +16,9 @@ def db(tmp_path):
 
 
 def test_add_list_deactivate(db):
-    sub_id = subscriptions.add(
+    sub_id = subscriptions.save(
         db, user_id=5, author=" сдаёт жильё ", author_not="", query="квартира с балконом", chats=[-100, -200, -100]
-    )
+    ).id
     [row] = subscriptions.list_all(db)
     assert (row.id, row.user_id, row.author, row.author_not, row.active) == (sub_id, 5, "сдаёт жильё", None, True)
     assert [(c.ref, c.chat_id, c.status) for c in row.chats] == [
@@ -38,11 +38,13 @@ def test_add_list_deactivate(db):
         {"author": "a", "query": "q", "chats": []},
         {"author": "a", "query": "q", "chats": ["not a chat!"]},
         {"author": "a", "query": "q", "chats": [42]},
+        {"author": "a", "query": "q"},
+        {"query": "q", "chats": [1]},
     ],
 )
 def test_add_rejects_incomplete_subscriptions(db, kwargs):
     with pytest.raises(ValueError):
-        subscriptions.add(db, user_id=1, **kwargs)
+        subscriptions.save(db, user_id=1, **kwargs)
 
 
 @pytest.mark.parametrize(
@@ -94,9 +96,11 @@ def test_chats_reject_a_kind_or_status_outside_the_schema(db):
 
 
 def test_every_text_revision_is_kept(db):
-    sub_id = subscriptions.add(db, user_id=5, author="сдаёт жильё", query="квартира", chats=[-100])
-    subscriptions.update(db, sub_id, user_id=5, chats=[-200])  # chats alone: same revision
-    subscriptions.update(db, sub_id, user_id=5, query="квартира с балконом", author_not="ищет жильё")
+    sub = subscriptions.save(db, user_id=5, author="сдаёт жильё", query="квартира", chats=[-100])
+    assert sub is not None
+    sub_id = sub.id
+    subscriptions.save(db, user_id=5, subscription_id=sub_id, chats=[-200])  # chats alone: same revision
+    subscriptions.save(db, user_id=5, subscription_id=sub_id, query="квартира с балконом", author_not="ищет жильё")
     conn = connect(db)
     try:
         rows = conn.execute(
@@ -113,8 +117,8 @@ def test_every_text_revision_is_kept(db):
 
 
 def test_one_chat_named_twice_is_linked_once(db):
-    sub_id = subscriptions.add(db, user_id=1, author="a", query="q", chats=["@Chat_one", "https://t.me/chat_one"])
-    other = subscriptions.add(db, user_id=2, author="a", query="q", chats=["chat_one"])
+    sub_id = subscriptions.save(db, user_id=1, author="a", query="q", chats=["@Chat_one", "https://t.me/chat_one"]).id
+    other = subscriptions.save(db, user_id=2, author="a", query="q", chats=["chat_one"]).id
     [row] = subscriptions.list_all(db, user_id=1)
     assert [c.ref for c in row.chats] == [Username("chat_one")]
     conn = connect(db)
@@ -223,6 +227,61 @@ def test_start_points_the_menu_button_at_the_mini_app(tmp_path):
     assert isinstance(menu, SetBotMenuButtonRequest)
     assert menu.button.url == "https://barabot.example/app/"
     assert isinstance(commands, SetBotCommandsRequest) and commands.lang_code == ""
-    assert [c.command for c in commands.commands] == ["addsub", "mcp", "lang"]
+    assert [c.command for c in commands.commands] == ["addsub", "removesub", "mcp", "lang"]
     assert isinstance(russian, SetBotCommandsRequest) and russian.lang_code == "ru"
     assert russian.commands[0].description == "Добавить подписку"
+
+
+def _read_folder(db, slug, *children, title="Folder"):
+    """What the joiner does with a folder link: mark it expanded and link its chats to every subscription naming it."""
+    conn = connect(db)
+    folder = conn.execute("SELECT id FROM chats WHERE kind = 'list' AND value = ?", (slug,)).fetchone()[0]
+    conn.execute("UPDATE chats SET status = 'expanded', title = ? WHERE id = ?", (title, folder))
+    for child in children:
+        conn.execute(
+            "INSERT OR IGNORE INTO chats (kind, value, parent_id, status) VALUES ('username', ?, ?, 'joined')",
+            (child, folder),
+        )
+        conn.execute(
+            "UPDATE chats SET parent_id = COALESCE(parent_id, ?) WHERE kind = 'username' AND value = ?", (folder, child)
+        )
+        conn.execute(
+            "INSERT OR IGNORE INTO subscription_chats (subscription_id, chat) SELECT sc.subscription_id, c.id "
+            "FROM subscription_chats sc, chats c WHERE sc.chat = ? AND c.kind = 'username' AND c.value = ?",
+            (folder, child),
+        )
+    conn.commit()
+    conn.close()
+
+
+def test_a_folder_that_was_already_read_brings_its_chats_to_new_and_changed_chat_lists(db):
+    first = subscriptions.save(db, user_id=1, author="a", query="q", chats=["t.me/addlist/f1", "@own_chat"]).id
+    _read_folder(db, "f1", "from_folder", "own_chat")
+    second = subscriptions.save(db, user_id=2, author="a", query="q", chats=["t.me/addlist/f1"]).id
+    [row] = subscriptions.list_all(db, user_id=2)
+    assert {str(c.ref) for c in row.chats} == {"https://t.me/addlist/f1", "@from_folder", "@own_chat"}
+
+    # Changing the chats relinks them; the folder's chats stay.
+    row = subscriptions.save(db, subscription_id=first, user_id=1, chats=["t.me/addlist/f1", "@own_chat", "@new_chat"])
+    assert row is not None
+    assert {str(c.ref) for c in row.chats} == {
+        "https://t.me/addlist/f1",
+        "@from_folder",
+        "@own_chat",
+        "@new_chat",
+    }
+    # @own_chat is in the folder too, so the folder is what keeps it.
+    assert [str(ref) for ref in subscriptions.named_chats(row)] == ["https://t.me/addlist/f1", "@new_chat"]
+    row = subscriptions.save(db, subscription_id=first, user_id=1, chats=["@new_chat"])
+    assert row is not None
+    assert [str(c.ref) for c in row.chats] == ["@new_chat"]
+    assert second != first
+
+
+def test_a_chat_from_a_folder_this_subscription_does_not_name_is_named(db):
+    subscriptions.save(db, user_id=1, author="a", query="q", chats=["t.me/addlist/f1"])
+    _read_folder(db, "f1", "shared_chat")
+    sub = subscriptions.save(db, user_id=2, author="a", query="q", chats=["@shared_chat"]).id
+    row = subscriptions.get(db, sub, user_id=2)
+    assert row is not None
+    assert [str(ref) for ref in subscriptions.named_chats(row)] == ["@shared_chat"]

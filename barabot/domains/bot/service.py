@@ -7,15 +7,20 @@ Every private message goes through `_on_message`, which routes it:
     /start            welcome and the commands; /start addsub (the Mini App's
                       "Add subscription" deep link) starts /addsub
     /addsub [text]    add a subscription, see `addsub.py`
+    /editsub ID       change a subscription in the same flow; the Mini App's
+                      pencil opens it as /start editsub-ID. Not in the command
+                      list: without an ID it points to the Mini App
+    /removesub [words]  find a subscription and remove it after a confirmation,
+                      see `removesub.py`
     /mcp              the connector address and how to add it
     /lang [en|ru]     switch between English and Russian; without an
                       argument, buttons for both
-    other text        the user's /addsub draft, if they have one
+    other text        the user's /addsub or /editsub draft, if they have one
 
 Commands stay available to every user, including a future agent mode:
 the agent would take the text that no command and no draft claims, where
 the hint to send /addsub is now. Button taps with the `addsub:` prefix go
-to the flow, `lang:` taps to /lang.
+to the flow, `rmsub:` taps to /removesub, `lang:` taps to /lang.
 
 The bot answers in the user's language, see `language.py`. Every message
 carries the user's Telegram language, which the bot follows until /lang.
@@ -50,10 +55,12 @@ from telethon.tl.types import (
 from barabot.api import BarabotApi
 from barabot.core.config import Config
 from barabot.domains.bot import language, reach
-from barabot.domains.bot.addsub import PREFIX, AddSubFlow, Callback, Keyboard
+from barabot.domains.bot.addsub import PREFIX, AddSubFlow, Callback, Keyboard, WebApp
 from barabot.domains.bot.client import TelethonSender
 from barabot.domains.bot.drafter import Drafter
 from barabot.domains.bot.language import LANGS, Lang
+from barabot.domains.bot.removesub import PREFIX as REMOVE_PREFIX
+from barabot.domains.bot.removesub import RemoveSubFlow
 from barabot.domains.bot.texts import EN, LANGUAGE_NAMES, Texts, texts
 
 log = logging.getLogger(__name__)
@@ -61,6 +68,8 @@ log = logging.getLogger(__name__)
 LANG_PREFIX = "lang:"  # + a language code
 
 _COMMAND = re.compile(r"^/(\w+)(?:@\w+)?(?:\s+(.*))?$", re.DOTALL)
+_EDIT_START = re.compile(r"editsub-(\d+)")
+_SUBSCRIPTION_ID = re.compile(r"#?(\d+)")
 
 
 def mcp_text(cfg: Config, t: Texts) -> str:
@@ -129,7 +138,9 @@ class BotService:
         self.client = bot.client
         self._menu_url = menu_url
         self._screen = TelethonScreen(bot)
-        self.addsub = AddSubFlow(cfg.db_path, BarabotApi(cfg.db_path), drafter, self._screen, menu_url)
+        api = BarabotApi(cfg.db_path)
+        self.addsub = AddSubFlow(cfg.db_path, api, drafter, self._screen, menu_url)
+        self.removesub = RemoveSubFlow(cfg.db_path, api, self._screen, menu_url)
 
     async def start(self) -> None:
         token = self.cfg.bot_token_path.read_text(encoding="utf-8").strip()
@@ -137,6 +148,10 @@ class BotService:
         self.client.add_event_handler(self._on_message, events.NewMessage(incoming=True, func=lambda e: e.is_private))
         self.client.add_event_handler(
             self._on_button, events.CallbackQuery(data=re.compile(re.escape(PREFIX.encode()) + b".*"))
+        )
+        self.client.add_event_handler(
+            self._on_remove_button,
+            events.CallbackQuery(data=re.compile(re.escape(REMOVE_PREFIX.encode()) + b".*")),
         )
         self.client.add_event_handler(
             self._on_lang_button, events.CallbackQuery(data=re.compile(re.escape(LANG_PREFIX.encode()) + b".*"))
@@ -196,12 +211,23 @@ class BotService:
         if name == "start":
             # Start (or unblocking and pressing Start) means the bot can write again.
             await asyncio.to_thread(reach.mark_reachable, self.cfg.db_path, user_id)
+            edit = _EDIT_START.fullmatch(rest)
             if rest == "addsub":
                 await self.addsub.start(user_id)
+            elif edit:
+                await self.addsub.start_edit(user_id, int(edit.group(1)))
             else:
                 await self._send(user_id, t.welcome)
         elif name == "addsub":
             await self.addsub.start(user_id, rest)
+        elif name == "editsub":
+            subscription = _SUBSCRIPTION_ID.fullmatch(rest)
+            if subscription:
+                await self.addsub.start_edit(user_id, int(subscription.group(1)))
+            else:
+                await self._screen.send(user_id, t.edit_ask, [[WebApp(t.open_subscriptions, self._menu_url)]])
+        elif name == "removesub":
+            await self.removesub.start(user_id, rest)
         elif name == "mcp":
             await self.client.send_message(user_id, mcp_text(self.cfg, t), parse_mode="html", link_preview=False)
         elif name == "lang":
@@ -259,6 +285,16 @@ class BotService:
             await event.answer(notice or None)
         except Exception:
             log.exception("Could not handle a button from user %s", event.sender_id)
+            await event.answer(await self._error_text(event.sender_id))
+
+    async def _on_remove_button(self, event: events.CallbackQuery.Event) -> None:
+        if event.sender_id is None or event.message_id is None:
+            return
+        try:
+            notice = await self.removesub.on_button(event.sender_id, event.message_id, event.data.decode())
+            await event.answer(notice or None)
+        except Exception:
+            log.exception("Could not handle a /removesub button from user %s", event.sender_id)
             await event.answer(await self._error_text(event.sender_id))
 
     async def _on_lang_button(self, event: events.CallbackQuery.Event) -> None:
