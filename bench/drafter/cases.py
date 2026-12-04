@@ -149,7 +149,7 @@ CASES: tuple[Case, ...] = (
         gold=P(
             "сдаёт квартиру",
             "ищет квартиру для аренды или продаёт квартиру",
-            "трёхкомнатная квартира в Нови-Саде, до 800€, можно с котом, желательно рядом со школой",
+            "трёхкомнатная квартира в Нови-Саде, до 800€, можно с котом",
         ),
         match=("h_flat3_naselje",),
         skip=("h_flat2_liman", "h_flat3_vracar", "h_seek_flat"),
@@ -624,10 +624,9 @@ CASES: tuple[Case, ...] = (
         "refine_undo",
         "refine",
         "верни как было",
+        expect="question",
         current=BUY_BIKE_CHEAP,
-        keep=("author", "author_not", "query"),
-        gold=BUY_BIKE_CHEAP,
-        note="the model never sees earlier drafts; showing the same draft again is the safe answer",
+        note="decided 2026-12-04: the model never sees earlier drafts, so it says it cannot tell and asks",
     ),
     # ------------------------------------------------------------ held out from prompt tuning
     Case(

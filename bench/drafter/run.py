@@ -179,7 +179,7 @@ def check(case: Case, answer: Proposal | Question | str) -> list[str]:
             if getattr(answer, name) != getattr(case.current, name):
                 problems.append(f"changed {name}: {getattr(case.current, name)!r} -> {getattr(answer, name)!r}")
         if (
-            len(case.message.split()) > 3
+            len(case.message.split()) > 5  # a short refinement may well be the right words
             and case.message.strip().lower() in " ".join(filter(None, (answer.author, answer.query))).lower()
         ):
             problems.append("pasted the message into a field")

@@ -25,7 +25,6 @@ uv run python -m bench.drafter.cost                       # cost per draft with 
 uv run python -m bench.drafter.run --prompt new.txt       # try a prompt without editing the code
 uv run python -m bench.drafter.run --model openai/gpt-6-luna --only housing,refine   # drops parameters the model does not take
 uv run python -m bench.drafter.run --rescore bench/drafter/runs/<run>.json   # re-check saved answers, no requests
-uv run python -m bench.drafter.legacy --prompt bench/drafter/prompts/before.txt   # the drafter before 2026-12-04, as a baseline
 ```
 
 Each run saves its answers, Jev's probabilities and a report to `runs/` (not in git). Its spend line runs high: parallel requests miss the provider's prompt cache. `cost.py` measures what production pays.
@@ -38,7 +37,7 @@ On the 41 cases that are in no tested prompt, three attempts each, xiaomi/mimo-v
 |---|---|---|---|
 | before tuning | 25/46 main, 5/13 holdout | 89.0% main, 81.2% holdout | |
 | rules only, 5.2k characters | 38/41 | 98.9% | $0.024 |
-| rules and 18 examples, 9.5k characters (current) | 40/41 | 99.1% | $0.033 |
+| rules and 18 examples, 9.5k characters | 40/41 | 99.1% | $0.033 |
 | short rules and 14 one-line examples, 5.9k characters | 35/41 | 97.1% | $0.026 |
 
 Other models, with the short prompt and with the current one:
@@ -64,7 +63,7 @@ What the old prompt got wrong, and the rule that fixed it:
 - It guessed unknown words ("саблет" became "планшет", "нс" became "Нижний Новгород"). It now keeps an unknown word and knows the local ones.
 - It put wishes and author conditions into `query` ("желательно рядом со школой", "без агентств"), which posts never state. Wishes are left out now, and requirements on the author go into `author` and `author_not` only.
 - A user who sells kept the model, brand or neighbourhood in `query`, and buyers describe things loosely. The query is now only the kind of thing and the city.
-- It asked about the city or area of broad requests. It now asks only when the message is not a request, names two unrelated things, or gives no side.
+- It asked about the city or area of broad requests. It now asks only when the message is not a request, asks for what a post cannot show, or names two unrelated things; a message with no side means posts that offer the thing.
 - Rules alone still left side flips and copied wording. The examples at the end of the prompt are the cases that failed, with the gold answers; the two job examples use side-neutral queries, because "вакансия" in one of them leaked into an employer's query.
 
 ## Injections, language and faithfulness, 2026-12-04
