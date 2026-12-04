@@ -218,7 +218,9 @@ def test_web_and_mcp_config_are_required(monkeypatch: pytest.MonkeyPatch) -> Non
 def test_drafter_defaults_to_openrouter_and_its_key_is_required(monkeypatch: pytest.MonkeyPatch) -> None:
     config, _ = _import_config(monkeypatch)
     _set_valid_environment(monkeypatch, "prod")
-    assert config.load().drafter == config.DrafterConfig(name="openrouter", model=None, api_key="or-key")
+    assert config.load().drafter == config.DrafterConfig(
+        name="openrouter", model=None, reasoning=None, max_tokens=None, api_key="or-key"
+    )
     monkeypatch.delenv("OPENROUTER_API_KEY")
     with pytest.raises(RuntimeError, match="OPENROUTER_API_KEY is missing.*config/drafter.env"):
         config.load()
@@ -230,6 +232,18 @@ def test_drafter_provider_and_model_come_from_config(monkeypatch: pytest.MonkeyP
     monkeypatch.setenv("DRAFTER", "openrouter")
     monkeypatch.setenv("DRAFTER_MODEL", " google/gemini-3-flash ")
     assert config.load().drafter.model == "google/gemini-3-flash"
+    monkeypatch.setenv("DRAFTER_REASONING", " Low ")
+    assert config.load().drafter.reasoning == "low"
+    monkeypatch.setenv("DRAFTER_REASONING", "max")
+    with pytest.raises(RuntimeError, match="DRAFTER_REASONING must be one of none, minimal, low, medium, high"):
+        config.load()
+    monkeypatch.delenv("DRAFTER_REASONING")
+    monkeypatch.setenv("DRAFTER_MAX_TOKENS", " 4000 ")
+    assert config.load().drafter.max_tokens == 4000
+    monkeypatch.setenv("DRAFTER_MAX_TOKENS", "0")
+    with pytest.raises(RuntimeError, match="DRAFTER_MAX_TOKENS must be a positive number, got '0'"):
+        config.load()
+    monkeypatch.delenv("DRAFTER_MAX_TOKENS")
     monkeypatch.setenv("DRAFTER", "nope")
     with pytest.raises(RuntimeError, match="DRAFTER must be one of openrouter, got 'nope'"):
         config.load()

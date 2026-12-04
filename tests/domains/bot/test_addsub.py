@@ -289,11 +289,17 @@ def test_openrouter_asks_for_the_configured_model_and_prices_only_known_ones():
         return httpx2.Response(200, json={"choices": [content], "usage": {"prompt_tokens": 1_000_000}})
 
     other = OpenRouterModel(
-        "k", "google/gemini-3-flash", client=httpx2.AsyncClient(transport=httpx2.MockTransport(handler))
+        "k",
+        "google/gemini-3-flash",
+        client=httpx2.AsyncClient(transport=httpx2.MockTransport(handler)),
+        reasoning="low",
+        max_tokens=4000,
     )
     assert other.name == "google/gemini-3-flash"
     completion = asyncio.run(other.complete("s", [Turn("user", "x")], SCHEMA))
     assert bodies[0]["model"] == completion.model == "google/gemini-3-flash"
+    assert bodies[0]["reasoning"] == {"effort": "low"}
+    assert bodies[0]["max_tokens"] == 4000
     assert completion.nano_usd == 0  # no usage.cost and no list price for this model
     default = asyncio.run(openrouter(handler).complete("s", [Turn("user", "x")], SCHEMA))
     assert (default.model, default.nano_usd) == (MODEL, 140_000_000)

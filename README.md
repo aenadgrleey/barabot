@@ -40,7 +40,7 @@ Set `TELEGRAM_BACKEND` in `config/.env`. An exported environment variable takes 
 | `config/processor.env` | The key of the decision model that matches subscriptions: `TYPESAFE_API_KEY` for Jev, the default, or `SUBQ_API_KEY` with `DECIDER=subq` for SubQ Snap |
 | `config/web.env` | Web server for the MCP connector and the Mini App: `PUBLIC_URL`, `WEB_PORT`. Required |
 | `config/mcp.env` | MCP connector login: `TELEGRAM_LOGIN_CLIENT_ID`, `TELEGRAM_LOGIN_CLIENT_SECRET`. Required |
-| `config/drafter.env` | The model that drafts subscriptions in the bot: `DRAFTER`, `DRAFTER_MODEL` and the provider's key. Required |
+| `config/drafter.env` | The model that drafts subscriptions in the bot: `DRAFTER`, `DRAFTER_MODEL`, `DRAFTER_REASONING`, `DRAFTER_MAX_TOKENS` and the provider's key. Required |
 | `config/bot.token` | Verified BotFather token |
 | `config/bot.session` | The bot's Telethon session, created on first start |
 
@@ -75,8 +75,12 @@ OPENROUTER_API_KEY=sk-or-...
 # Optional. DRAFTER picks the provider, openrouter is the default and the only one so far.
 # DRAFTER_MODEL picks the model on it; empty means xiaomi/mimo-v2.6-flash.
 # The model must support structured outputs, or every request fails.
+# DRAFTER_REASONING is the reasoning effort: none, minimal, low, medium or high; empty means minimal.
+# DRAFTER_MAX_TOKENS caps the output, reasoning included; empty means 2000. Raise it for higher efforts.
 DRAFTER=openrouter
 DRAFTER_MODEL=
+DRAFTER_REASONING=
+DRAFTER_MAX_TOKENS=
 ```
 
 Barabot does not start without the provider's key. A new provider is a `Model` class in `drafter/`, a name and its key in `DRAFTER_KEYS` in `core/config.py`, and a case in `_build_drafter` in `__main__.py`.

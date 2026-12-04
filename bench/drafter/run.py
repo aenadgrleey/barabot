@@ -92,8 +92,10 @@ class FittedModel(OpenRouterModel):
     reasoning off. With provider.require_parameters, one unsupported parameter fails every request.
     """
 
-    def __init__(self, api_key: str, model: str, client: httpx2.AsyncClient | None = None) -> None:
-        super().__init__(api_key, model, client)
+    def __init__(
+        self, api_key: str, model: str, client: httpx2.AsyncClient | None = None, *, reasoning: str | None = None
+    ) -> None:
+        super().__init__(api_key, model, client, reasoning=reasoning)
         listing = httpx2.get("https://openrouter.ai/api/v1/models", timeout=30).json()["data"]
         self._supported = set(next(m for m in listing if m["id"] == model)["supported_parameters"])
 
@@ -103,19 +105,9 @@ class FittedModel(OpenRouterModel):
             del body["temperature"]
         if "reasoning" not in self._supported:
             del body["reasoning"]
-        elif self.name.startswith("openai/gpt-5"):
+        elif self.name.startswith("openai/gpt-5") and body["reasoning"] == {"effort": "none"}:
             body["reasoning"] = {"effort": "minimal"}
         return body
-
-
-def with_reasoning(model: OpenRouterModel, effort: str) -> None:
-    """Ask for reasoning at `effort`. Reasoning tokens count against max_tokens, so allow many more."""
-    body = model.body
-
-    def reasoning_body(system: str, turns: Sequence[Turn], schema: Schema) -> dict[str, Any]:
-        return {**body(system, turns, schema), "reasoning": {"effort": effort}, "max_tokens": 16_000}
-
-    model.body = reasoning_body  # type: ignore[method-assign]
 
 
 # ---------------------------------------------------------------- checks
@@ -487,14 +479,12 @@ async def main(args: argparse.Namespace) -> None:
     ]
     tally = Tally()
     api_key = key("OPENROUTER_API_KEY", args.openrouter_env)
-    client = httpx2.AsyncClient(timeout=180) if args.reasoning else None  # reasoning outlasts the bot's timeout
+    client = httpx2.AsyncClient(timeout=180) if args.reasoning else None  # high efforts outlast the bot's timeout
     model = (
-        OpenRouterModel(api_key, args.model, client)
+        OpenRouterModel(api_key, args.model, client, reasoning=args.reasoning)
         if args.model == DEFAULT_MODEL
-        else FittedModel(api_key, args.model, client)
+        else FittedModel(api_key, args.model, client, reasoning=args.reasoning)
     )
-    if args.reasoning:
-        with_reasoning(model, args.reasoning)
     drafter = ModelDrafter(model, tally)  # pyright: ignore[reportArgumentType]  # Tally stands in for Budget
     gate = asyncio.Semaphore(CONCURRENCY)
     try:

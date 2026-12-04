@@ -18,7 +18,9 @@ the flow:
                    `openrouter.OpenRouterModel` is the one in use.
 
 `__main__._build_drafter` picks the Model from config/drafter.env:
-DRAFTER names the provider, DRAFTER_MODEL the model on it.
+DRAFTER names the provider, DRAFTER_MODEL the model on it,
+DRAFTER_REASONING how much it reasons and DRAFTER_MAX_TOKENS how much it
+may write.
 
 `ModelDrafter` owns everything that does not depend on the provider: the
 prompt, the schema, reading the answer and charging the user. The prompt
