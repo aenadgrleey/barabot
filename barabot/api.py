@@ -16,6 +16,10 @@ error here.
 `save_subscription` both creates and changes, so every interface saves the
 same way. Changes use `UNSET` for "keep this field". `None` is a value only
 for `author_not`, where it removes the mirror role.
+
+Each adapter makes its own instance with its `surface`, and every change
+that goes through records a `subscription.*` event for it, see
+barabot/core/events.py.
 """
 
 from __future__ import annotations
@@ -25,6 +29,7 @@ from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from pathlib import Path
 
+from barabot.core import events
 from barabot.core.chats import ChatId, ChatRef, ChatStatus, Invite, Username, parse_chat
 from barabot.core.unset import UNSET, Unset
 from barabot.domains.bot import subscriptions
@@ -62,8 +67,9 @@ class SubscriptionNotFound(ApiError):
 
 
 class BarabotApi:
-    def __init__(self, db_path: Path) -> None:
+    def __init__(self, db_path: Path, *, surface: events.Surface) -> None:
         self._db_path = db_path
+        self._surface: events.Surface = surface
 
     async def list_subscriptions(self, user_id: int) -> list[SubscriptionRow]:
         """The user's active subscriptions, oldest first, with the status of each chat."""
@@ -106,6 +112,13 @@ class BarabotApi:
         if row is None:
             assert subscription_id is not None, "only a change can miss its subscription"
             raise SubscriptionNotFound(subscription_id)
+        await self._record(
+            user_id,
+            "subscription.created" if subscription_id is None else "subscription.updated",
+            row.id,
+            revision=row.revision,
+            chats=len(subscriptions.named_chats(row)),
+        )
         return row
 
     async def remove_chat(self, user_id: int, subscription_id: int, chat: str) -> SubscriptionRow:
@@ -130,6 +143,10 @@ class BarabotApi:
         removed = await asyncio.to_thread(subscriptions.deactivate, self._db_path, subscription_id, user_id=user_id)
         if not removed:
             raise SubscriptionNotFound(subscription_id)
+        await self._record(user_id, "subscription.removed", subscription_id)
+
+    async def _record(self, user_id: int, name: str, subscription_id: int, **props: object) -> None:
+        await events.arecord(self._db_path, user_id, self._surface, name, subscription_id=subscription_id, **props)
 
 
 @contextmanager

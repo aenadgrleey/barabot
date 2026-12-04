@@ -17,6 +17,9 @@ at the root of PUBLIC_URL, next to other domains' apps.
 
 Tool descriptions are the product here: the user's agent writes the
 subscription text, and Jev's results depend on how it is worded.
+
+Every tool call records `mcp.tool` and a finished login `mcp.connected`,
+see barabot/core/events.py.
 """
 
 from __future__ import annotations
@@ -42,6 +45,7 @@ from starlette.requests import Request
 from starlette.responses import HTMLResponse, RedirectResponse, Response
 
 from barabot.api import UNSET, ApiError, BarabotApi, SubscriptionRow
+from barabot.core import events
 from barabot.core.config import Config
 from barabot.domains.bot import language, reach
 from barabot.domains.bot.notifier import BotSender
@@ -166,8 +170,15 @@ def build_server(
     provider: BarabotOAuthProvider,
     public_url: str,
     bot_blocked: Callable[[int], Awaitable[str | None]],
+    db_path: Path,
 ) -> MCPServer:
     """`bot_blocked(user_id)` says why the bot cannot write to the user, or None when it can."""
+
+    async def called(tool: str) -> int:
+        """The user calling the tool, after recording the call."""
+        user_id = _user_id()
+        await events.arecord(db_path, user_id, "mcp", "mcp.tool", tool=tool)
+        return user_id
 
     async def require_bot(user_id: int) -> None:
         blocked = await bot_blocked(user_id)
@@ -196,7 +207,7 @@ def build_server(
         Chat status: pending (barabot has not joined yet), joined (watching),
         requested (waiting for a chat admin to approve), failed (no such chat or joining failed).
         """
-        user_id = _user_id()
+        user_id = await called("list_subscriptions")
         rows = await api.list_subscriptions(user_id)
         result: dict[str, Any] = {"subscriptions": [subscription_view(row) for row in rows]}
         blocked = await bot_blocked(user_id)
@@ -214,11 +225,10 @@ def build_server(
         ] = None,
     ) -> dict[str, Any]:
         """Create a subscription. Confirm the texts with the user first; see the server instructions."""
-        await require_bot(_user_id())
+        user_id = await called("add_subscription")
+        await require_bot(user_id)
         with _api_errors():
-            row = await api.save_subscription(
-                _user_id(), author=author, query=query, chats=chats, author_not=author_not
-            )
+            row = await api.save_subscription(user_id, author=author, query=query, chats=chats, author_not=author_not)
         return subscription_view(row)
 
     @server.tool(annotations=ToolAnnotations(read_only_hint=False, destructive_hint=False, idempotent_hint=True))
@@ -232,10 +242,11 @@ def build_server(
         chats: Annotated[list[str] | None, Field(description="Replaces the whole chat list; omit to keep")] = None,
     ) -> dict[str, Any]:
         """Change some fields of a subscription; omitted fields stay as they are."""
-        await require_bot(_user_id())
+        user_id = await called("update_subscription")
+        await require_bot(user_id)
         with _api_errors():
             row = await api.save_subscription(
-                _user_id(),
+                user_id,
                 subscription_id,
                 author=UNSET if author is None else author,
                 query=UNSET if query is None else query,
@@ -247,8 +258,9 @@ def build_server(
     @server.tool(annotations=ToolAnnotations(destructive_hint=True))
     async def remove_subscription(subscription_id: int) -> str:
         """Delete a subscription. The user stops getting its notifications."""
+        user_id = await called("remove_subscription")
         with _api_errors():
-            await api.remove_subscription(_user_id(), subscription_id)
+            await api.remove_subscription(user_id, subscription_id)
         return f"subscription {subscription_id} removed"
 
     @server.prompt(title="New subscription")
@@ -282,6 +294,7 @@ def build_app(db_path: Path, login: TelegramLogin, bot: ConnectorBot, public_url
         lang = await asyncio.to_thread(language.get, db_path, user_id)
         await bot.send(user_id, texts(lang).connected)
         await asyncio.to_thread(reach.mark_reachable, db_path, user_id)
+        await events.arecord(db_path, user_id, "mcp", "mcp.connected")
 
     async def bot_blocked(user_id: int) -> str | None:
         if await asyncio.to_thread(reach.unreachable_reason, db_path, user_id) is None:
@@ -289,7 +302,7 @@ def build_app(db_path: Path, login: TelegramLogin, bot: ConnectorBot, public_url
         return BOT_BLOCKED.format(link=await bot.link())
 
     provider = BarabotOAuthProvider(db_path, login, greet)
-    server = build_server(BarabotApi(db_path), provider, public_url, bot_blocked)
+    server = build_server(BarabotApi(db_path, surface="mcp"), provider, public_url, bot_blocked, db_path)
     add_login_callback(server, provider, bot)
     return server.streamable_http_app(
         stateless_http=True,  # no session state to lose on restart

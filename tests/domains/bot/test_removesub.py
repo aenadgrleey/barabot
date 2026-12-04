@@ -10,6 +10,7 @@ from barabot.domains.bot import language, subscriptions
 from barabot.domains.bot.addsub import Callback, WebApp
 from barabot.domains.bot.removesub import CLOSE, DELETE, KEEP, PICK, RemoveSubFlow
 from barabot.domains.bot.texts import EN, RU
+from tests.core.test_events import events_of
 from tests.domains.bot.test_addsub import FakeScreen, make_service
 
 USER = 42
@@ -28,7 +29,7 @@ def run(coro):
 
 def make_flow(db):
     screen = FakeScreen()
-    return RemoveSubFlow(db, BarabotApi(db), screen, "https://barabot.example/app/"), screen
+    return RemoveSubFlow(db, BarabotApi(db, surface="bot"), screen, "https://barabot.example/app/"), screen
 
 
 def tap(flow, screen, data):
@@ -133,3 +134,27 @@ def test_the_bot_routes_removesub(db):
     run(service.handle(USER, "/removesub"))
     assert client.sent[-1] == EN.remove_ask
     assert ("removesub", "Remove a subscription") in EN.commands
+
+
+def test_each_tap_is_an_event_and_the_delete_comes_from_the_api(db):
+    flat = add(db, "квартира", ["@flats"])
+    add(db, "велосипед", ["@bikes"])
+    flow, screen = make_flow(db)
+    run(flow.start(USER))
+    tap(flow, screen, f"{PICK}{flat}")
+    tap(flow, screen, f"{KEEP}{flat}")
+    run(flow.start(USER, "квартира"))
+    tap(flow, screen, f"{DELETE}{flat}")
+    run(flow.start(USER))
+    tap(flow, screen, CLOSE)
+    tap(flow, screen, "rmsub:nope")
+    assert [(e["name"], e["subscription_id"], e["props"]) for e in events_of(db)] == [
+        ("removesub.listed", None, {"search": False, "found": 2}),
+        ("removesub.picked", flat, {}),
+        ("removesub.kept", flat, {}),
+        ("removesub.listed", None, {"search": True, "found": 1}),
+        ("subscription.removed", flat, {}),
+        ("removesub.listed", None, {"search": False, "found": 1}),
+        ("removesub.closed", None, {}),
+        ("bot.stale_button", None, {"flow": "removesub"}),
+    ]

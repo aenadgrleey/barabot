@@ -42,6 +42,7 @@ from barabot.domains.bot.drafts import Draft, Turn
 from barabot.domains.bot.service import LANG_PREFIX, BotService
 from barabot.domains.bot.texts import EN, RU
 from barabot.domains.budget import JEV, Budget, BudgetExhausted
+from tests.core.test_events import events_of
 
 USER = 42
 FLAT = Proposal("сдаёт квартиру", "ищет квартиру", "2 комнаты до 20 000 Kč")
@@ -350,7 +351,11 @@ class FakeDrafter:
 
 def make_flow(db, *answers):
     screen, drafter = FakeScreen(), FakeDrafter(*answers)
-    return AddSubFlow(db, BarabotApi(db), drafter, screen, "https://barabot.example/app/"), screen, drafter
+    return (
+        AddSubFlow(db, BarabotApi(db, surface="bot"), drafter, screen, "https://barabot.example/app/"),
+        screen,
+        drafter,
+    )
 
 
 def run(coro):
@@ -646,6 +651,51 @@ def test_addsub_after_editsub_adds_a_new_subscription(db):
     assert [row.query for row in subscriptions.list_all(db, user_id=USER)] == ["q", FLAT.query]
 
 
+def test_every_step_of_a_draft_is_an_event_with_its_session(db):
+    flow, screen, _ = make_flow(db, Question("Rent or rent out?"), FLAT)
+    run(flow.start(USER, "flat"))
+    run(flow.on_text(USER, "I want to rent one"))
+    tap(flow, screen, CONFIRM)
+    run(flow.on_text(USER, "@flats_prague @rooms and @no"))
+    tap(flow, screen, screen.last()[1][1][0].data)  # @rooms goes
+    tap(flow, screen, CONFIRM, message_id=1)  # an old message
+    tap(flow, screen, SAVE)
+    [sub] = subscriptions.list_all(db, user_id=USER)
+
+    log = events_of(db)
+    assert [(e["name"], e["subscription_id"]) for e in log] == [
+        ("draft.started", None),
+        ("draft.confirmed", None),
+        ("draft.chats_sent", None),
+        ("draft.chat_tapped", None),
+        ("bot.stale_button", None),
+        ("subscription.created", sub.id),
+        ("draft.saved", sub.id),
+    ]
+    drafted = [e for e in log if e["name"].startswith("draft.")]
+    assert {e["props"]["session"] for e in drafted} == {turns_of(db)[0]["session"]}
+    assert {e["props"]["mode"] for e in drafted} == {"add"}
+    assert {e["surface"] for e in log} == {"bot"}
+    started, _, sent, tapped, stale, _, saved = (e["props"] for e in log)
+    assert started["described"] is True
+    assert (sent["found"], sent["unreadable"], sent["chats"]) == (2, 1, 2)
+    assert tapped["picked"] is False
+    assert stale == {"flow": "addsub"}
+    assert saved["chats"] == 1
+
+
+def test_an_edit_names_its_subscription_and_cancel_its_stage(db):
+    sub = subscriptions.save(db, user_id=USER, author="a", query="q", chats=["@bikes"]).id
+    flow, screen, _ = make_flow(db)
+    run(flow.start_edit(USER, sub))
+    tap(flow, screen, CANCEL)
+    assert [(e["name"], e["subscription_id"], e["props"]["mode"]) for e in events_of(db)] == [
+        ("draft.started", sub, "edit"),
+        ("draft.cancelled", sub, "edit"),
+    ]
+    assert events_of(db)[1]["props"]["stage"] == "proposed"
+
+
 # --- the bot's routing ----------------------------------------------------
 
 
@@ -688,6 +738,28 @@ def test_commands_and_text_are_routed(db):
     assert "Posts from" in client.sent[-1]
     run(service.handle(USER, "/whatever"))
     assert client.sent[-1] == EN.welcome
+
+
+def test_commands_text_and_language_are_events(db):
+    service, _ = make_service(db)
+    run(service.handle(USER, "hello"))
+    run(service.handle(USER, "/start"))
+    run(service.handle(USER, "/start addsub"))
+    run(service.handle(USER, "/whatever now"))
+    run(service.handle(USER, "/lang ru"))
+    commands = [
+        (e["name"], e["props"].get("command"), e["props"].get("arg"), e["props"].get("payload"))
+        for e in events_of(db)
+        if e["name"] in ("bot.text", "bot.command")
+    ]
+    assert commands == [
+        ("bot.text", None, None, None),
+        ("bot.command", "start", False, None),
+        ("bot.command", "start", True, "addsub"),
+        ("bot.command", "other", True, None),
+        ("bot.command", "lang", True, None),
+    ]
+    assert events_of(db)[-1]["name"] == "language.chosen" and events_of(db)[-1]["props"] == {"lang": "ru"}
 
 
 def test_editsub_is_routed_from_the_command_and_the_mini_app_link(db):
