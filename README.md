@@ -180,15 +180,15 @@ git push -f origin HEAD:stage     # stage is throwaway: force-push whatever you 
 
 Stage has its own bot token, database, subscriptions and spend, but no Telegram user session. `MIRROR_FROM=/opt/barabot` in its `config/.env` replaces the scraper and the joiner with [the mirror](barabot/domains/scraper/mirror.py): it copies prod's messages and photos out of prod's database every 10 seconds, and a subscription's chat is joined on stage when prod has joined it. A chat prod does not read fails with that reason in the Mini App, so add it to a prod subscription first. Stage never joins chats and never uses the user account. Its own subscriptions still go through the decider, so set a small `DECIDER_BUDGET_USD`. `MIRROR_FROM` is refused with `BARABOT_ENV=prod`.
 
-Port 443 belongs to prod, so stage publishes on Funnel port 8443 and its `PUBLIC_URL` names the port, which a `develop` installation may do. claude.ai cannot reach the stage MCP connector there; the Mini App and the bot work.
+Port 443 of the server's own name belongs to prod, and claude.ai only connects to MCP servers on 443. So stage has its own Tailscale node, `barabot-stage`, run by a second `tailscaled` in userspace mode ([tailscaled-stage.service](packaging/systemd/tailscaled-stage.service)), and Funnel publishes `https://barabot-stage.ilish-leaffish.ts.net` on its port 443. The Mini App, the MCP connector and the Telegram login all work there as on prod.
 
 | File in `/opt/barabot-stage/config` | Contents |
 | --- | --- |
 | `.env` | `BARABOT_ENV=develop`, `TELEGRAM_BACKEND=tgmux` (unused), `MIRROR_FROM=/opt/barabot`, `BACKFILL_HOURS`, `DECIDER_BUDGET_USD` |
 | `telegram.env`, `processor.env` | Copies of prod's: the same Telegram application and decider key |
 | `drafter.env` | An OpenRouter key for `/addsub` |
-| `web.env` | `PUBLIC_URL=https://aenaut.ilish-leaffish.ts.net:8443`, `WEB_PORT=8766` |
-| `mcp.env` | The debug bot's Login Widget client ID and secret from @BotFather |
+| `web.env` | `PUBLIC_URL=https://barabot-stage.ilish-leaffish.ts.net`, `WEB_PORT=8766` |
+| `mcp.env` | The debug bot's Login Widget client ID and secret from @BotFather, with `https://barabot-stage.ilish-leaffish.ts.net/telegram/callback` in its Allowed URLs |
 | `bot.token` | The debug bot, written by `python -m barabot bot auth <token>` |
 
 First install, as root on the server, after prod is installed:
@@ -200,7 +200,9 @@ mkdir -p -m 700 config data && cp /opt/barabot/config/{telegram,processor}.env c
 # write config/.env, drafter.env, web.env and mcp.env as above, then:
 .venv/bin/python -m barabot bot auth <debug bot token> && .venv/bin/python -m barabot run --check
 ln -s /opt/barabot-stage/packaging/deploy.sh /usr/local/bin/barabot-stage-deploy
-tailscale funnel --bg --https=8443 http://127.0.0.1:8766
+cp packaging/systemd/tailscaled-stage.service /etc/systemd/system/ && systemctl daemon-reload && systemctl enable --now tailscaled-stage
+tailscale --socket=/run/tailscale-stage/tailscaled.sock up --hostname=barabot-stage    # open the login link it prints
+tailscale --socket=/run/tailscale-stage/tailscaled.sock funnel --bg --https=443 http://127.0.0.1:8766
 cp packaging/systemd/barabot-stage{,-deploy}.service packaging/systemd/barabot-stage-deploy.timer /etc/systemd/system/
 systemctl daemon-reload && systemctl enable --now barabot-stage barabot-stage-deploy.timer
 ```

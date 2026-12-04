@@ -111,7 +111,7 @@ def _file_value(name: str, file: str, readme: str) -> str:
     return value
 
 
-def _web(environment: DeployEnvironment) -> WebConfig:
+def _web() -> WebConfig:
     old = [name for name in ("MCP_PUBLIC_URL", "MCP_PORT") if os.getenv(name)]
     if old and not (os.getenv("PUBLIC_URL") and os.getenv("WEB_PORT")):
         raise RuntimeError(
@@ -121,9 +121,8 @@ def _web(environment: DeployEnvironment) -> WebConfig:
     public_url = _file_value("PUBLIC_URL", "web.env", "Web server").rstrip("/")
     if not public_url.startswith("https://"):
         raise RuntimeError("PUBLIC_URL must be an https:// URL")
-    # Claude connects from Anthropic's servers and refuses a URL that names a port. Port 443 belongs
-    # to prod, so a develop installation such as stage may name one and live without claude.ai.
-    if environment is DeployEnvironment.prod and re.search(r":\d*$", urlsplit(public_url).netloc):
+    # Claude connects from Anthropic's servers and refuses a URL that names a port.
+    if re.search(r":\d*$", urlsplit(public_url).netloc):
         raise RuntimeError(
             f"PUBLIC_URL must not name a port, got {public_url!r}. "
             "Claude only connects to the standard HTTPS port 443; publish the server there."
@@ -262,7 +261,7 @@ def load() -> Config:
         decider=_decider(),
         budget_usd=_budget_usd(),
         stats_interval_minutes=_non_negative(_int("STATS_INTERVAL_MINUTES", 60), "STATS_INTERVAL_MINUTES"),
-        web=_web(environment),
+        web=_web(),
         mcp=_mcp(),
         drafter=_drafter(),
         mirror_from=_mirror(environment),

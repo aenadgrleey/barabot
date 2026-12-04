@@ -256,13 +256,6 @@ def test_the_old_mcp_names_ask_for_web_env(monkeypatch: pytest.MonkeyPatch) -> N
         config.load()
 
 
-def test_a_develop_installation_may_name_a_port(monkeypatch: pytest.MonkeyPatch) -> None:
-    config, _ = _import_config(monkeypatch)
-    _set_valid_environment(monkeypatch, "develop")
-    monkeypatch.setenv("PUBLIC_URL", "https://barabot.example:8443")
-    assert config.load().web.public_url == "https://barabot.example:8443"
-
-
 def test_mirror_from_reads_another_installation_in_develop_only(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
