@@ -7,7 +7,13 @@ the scraper bumps and whose content and `version` processing writes,
 decision processing makes for every listing version and subscription,
 and `deliveries`, what the bot has shown each user. `drafts` holds the
 subscription a user is adding in the bot, `bot_language` the language
-the bot writes to them in. `jev_usage` logs every
+the bot writes to them in.
+
+Three tables keep what later writes overwrite, so a decision can be
+replayed with the inputs it had: `listing_versions` the content of every
+decided listing version, `subscription_revisions` the text of every
+subscription revision, and `draft_turns` every /addsub request to the
+drafter. `matches.decider` names the model that decided. `jev_usage` logs every
 decision-model request, Jev or SubQ, `draft_usage` every request that
 drafts a subscription, and `spend` charges both to users. The `oauth_*` tables
 belong to the MCP connector. A `chats` row named by a folder link becomes
@@ -142,7 +148,35 @@ CREATE TABLE IF NOT EXISTS matches (
     decided_at      TEXT    NOT NULL DEFAULT (datetime('now')),
     -- subscriptions.revision whose text was checked
     subscription_revision INTEGER NOT NULL DEFAULT 1,
+    -- source/model#prompt of the decider that answered, see Decision.decider;
+    -- '' for rows from before it was recorded
+    decider         TEXT    NOT NULL DEFAULT '',
     PRIMARY KEY (chat_id, album, ref, version, subscription_id)
+);
+
+-- The content of every listing version that got decisions, as the decider
+-- read it. `listings` keeps only the newest version.
+CREATE TABLE IF NOT EXISTS listing_versions (
+    chat_id    INTEGER NOT NULL,
+    album      INTEGER NOT NULL,
+    ref        INTEGER NOT NULL,
+    version    INTEGER NOT NULL,
+    text       TEXT    NOT NULL,
+    media      TEXT    NOT NULL,  -- JSON, as in messages.media
+    saved_at   TEXT    NOT NULL DEFAULT (datetime('now')),
+    PRIMARY KEY (chat_id, album, ref, version)
+);
+
+-- The text of every revision of a subscription. `subscriptions` keeps only
+-- the newest; matches.subscription_revision points here.
+CREATE TABLE IF NOT EXISTS subscription_revisions (
+    subscription_id INTEGER NOT NULL,
+    revision        INTEGER NOT NULL,
+    author          TEXT    NOT NULL,
+    author_not      TEXT,
+    query           TEXT    NOT NULL,
+    at              TEXT    NOT NULL DEFAULT (datetime('now')),
+    PRIMARY KEY (subscription_id, revision)
 );
 
 -- What the bot last showed a user about a listing: one message per
@@ -242,6 +276,7 @@ CREATE TABLE IF NOT EXISTS draft_usage (
 
 -- A subscription the user is putting together with /addsub, one per user,
 -- see barabot/domains/bot/drafts.py.
+--   session          random ID of this /addsub, shared with its draft_turns
 --   stage            describe | proposed | chats
 --   dialog           JSON turns since the last proposal: a question and its answer
 --   chats            JSON list of chat references, as str(ChatRef)
@@ -257,8 +292,37 @@ CREATE TABLE IF NOT EXISTS drafts (
     chats           TEXT    NOT NULL DEFAULT '[]',
     keyboard_msg_id INTEGER,
     subscription_id INTEGER,
-    updated_at      TEXT    NOT NULL DEFAULT (datetime('now'))
+    updated_at      TEXT    NOT NULL DEFAULT (datetime('now')),
+    session         TEXT    NOT NULL DEFAULT ''
 );
+
+-- Every request /addsub made to the drafter, kept after the draft is gone.
+-- message, current and dialog are what the model got (see drafter.turns);
+-- the answer is one of:
+--   proposal   author, author_not, query
+--   question   question
+--   too_long   a proposal over the length limits; author, author_not, query
+--   failed     error: the model was unreachable or answered something unusable
+-- subscription_id is set when the session's draft is saved.
+CREATE TABLE IF NOT EXISTS draft_turns (
+    id              INTEGER PRIMARY KEY,
+    at              TEXT    NOT NULL DEFAULT (datetime('now')),
+    user_id         INTEGER NOT NULL,
+    session         TEXT    NOT NULL,
+    message         TEXT    NOT NULL,
+    current         TEXT,              -- JSON proposal the message refines, NULL if none
+    dialog          TEXT    NOT NULL,  -- JSON turns since the last proposal
+    drafter         TEXT    NOT NULL,  -- model#prompt, see Drafter.name
+    outcome         TEXT    NOT NULL CHECK (outcome IN ('proposal', 'question', 'too_long', 'failed')),
+    author          TEXT,
+    author_not      TEXT,
+    query           TEXT,
+    question        TEXT,
+    error           TEXT,
+    subscription_id INTEGER
+);
+CREATE INDEX IF NOT EXISTS draft_turns_by_session ON draft_turns (session);
+CREATE INDEX IF NOT EXISTS draft_turns_by_subscription ON draft_turns (subscription_id);
 
 -- Spend ledger, see barabot/domains/budget. One row per paid request and
 -- subscription it served, append-only.
@@ -284,11 +348,15 @@ CREATE INDEX IF NOT EXISTS spend_by_at ON spend (at);
 # does not touch existing tables, so migrate() adds them.
 _ADDED_COLUMNS = {
     "listings": {"decided_version": "INTEGER NOT NULL DEFAULT 0"},
-    "matches": {"p_fits": "REAL NOT NULL DEFAULT 0", "subscription_revision": "INTEGER NOT NULL DEFAULT 1"},
+    "matches": {
+        "p_fits": "REAL NOT NULL DEFAULT 0",
+        "subscription_revision": "INTEGER NOT NULL DEFAULT 1",
+        "decider": "TEXT NOT NULL DEFAULT ''",
+    },
     "subscriptions": {"revision": "INTEGER NOT NULL DEFAULT 1"},
     "chats": {"username": "TEXT", "photo": "TEXT", "details_at": "TEXT"},
     "jev_usage": {"source": "TEXT NOT NULL DEFAULT 'jev'"},
-    "drafts": {"subscription_id": "INTEGER"},
+    "drafts": {"subscription_id": "INTEGER", "session": "TEXT NOT NULL DEFAULT ''"},
 }
 
 
@@ -321,6 +389,7 @@ def migrate(path: Path) -> None:
     conn = connect(path)
     try:
         conn.execute("PRAGMA journal_mode = WAL")
+        existing = {row["name"] for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
         conn.executescript(SCHEMA)
         _rebuild_chats(conn)
         for table, columns in _ADDED_COLUMNS.items():
@@ -329,6 +398,8 @@ def migrate(path: Path) -> None:
                 if column not in present:
                     conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {decl}")
         _link_subscriptions_to_chats(conn)
+        if "listings" in existing and "listing_versions" not in existing:
+            _keep_current_versions(conn)
     finally:
         conn.close()
 
@@ -389,6 +460,26 @@ def _link_subscriptions_to_chats(conn: sqlite3.Connection) -> None:
             "JOIN chats c ON c.kind = 'id' AND c.value = CAST(o.chat_id AS TEXT)"
         )
         conn.execute("DROP TABLE subscription_chats_old")
+
+
+def _keep_current_versions(conn: sqlite3.Connection) -> None:
+    """Seed the history tables from what a database made before them still has.
+
+    Only the newest listing version and subscription revision survive in
+    such a database; older ones were overwritten.
+    """
+    with transaction(conn):
+        conn.execute(
+            "INSERT OR IGNORE INTO listing_versions (chat_id, album, ref, version, text, media) "
+            "SELECT l.chat_id, l.album, l.ref, l.version, coalesce(l.text, ''), coalesce(l.media, '[]') "
+            "FROM listings l WHERE l.version > 0 AND l.decided_version = l.version AND EXISTS ("
+            "SELECT 1 FROM matches m WHERE m.chat_id = l.chat_id AND m.album = l.album AND m.ref = l.ref "
+            "AND m.version = l.version)"
+        )
+        conn.execute(
+            "INSERT OR IGNORE INTO subscription_revisions (subscription_id, revision, author, author_not, query) "
+            "SELECT id, revision, author, author_not, query FROM subscriptions"
+        )
 
 
 @contextmanager

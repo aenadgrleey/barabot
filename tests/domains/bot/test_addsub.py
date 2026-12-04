@@ -334,6 +334,8 @@ class FakeScreen:
 
 
 class FakeDrafter:
+    name = "fake#00000000"
+
     def __init__(self, *answers):
         self.answers = list(answers)
         self.calls = []
@@ -393,6 +395,62 @@ def test_the_whole_flow_saves_a_subscription(db):
     assert keyboard == [[WebApp("Open subscriptions", "https://barabot.example/app/")]]
     assert drafts.get(db, USER) is None
     assert screen.with_buttons() == [screen.sent[-1]]
+
+
+def turns_of(db):
+    conn = connect(db)
+    try:
+        return [dict(r) for r in conn.execute("SELECT * FROM draft_turns ORDER BY id")]
+    finally:
+        conn.close()
+
+
+def test_every_drafter_turn_is_kept_and_linked_to_the_saved_subscription(db):
+    flow, screen, _ = make_flow(db, DraftFailed("down"), Question("Rent or rent out?"), FLAT, FLAT)
+    run(flow.start(USER, "flat"))
+    run(flow.on_text(USER, "flat in Prague"))
+    run(flow.on_text(USER, "I want to rent one"))
+    run(flow.on_text(USER, "same, but cheaper"))
+    tap(flow, screen, CONFIRM)
+    run(flow.on_text(USER, "@flats_prague"))
+    tap(flow, screen, SAVE)
+    [sub] = subscriptions.list_all(db, user_id=USER)
+
+    turns = turns_of(db)
+    assert [(t["message"], t["outcome"]) for t in turns] == [
+        ("flat", "failed"),
+        ("flat in Prague", "question"),
+        ("I want to rent one", "proposal"),
+        ("same, but cheaper", "proposal"),
+    ]
+    assert {t["subscription_id"] for t in turns} == {sub.id}
+    assert len({t["session"] for t in turns}) == 1 and turns[0]["session"]
+    assert {t["drafter"] for t in turns} == {"fake#00000000"}
+    failed, question, answered, refined = turns
+    assert failed["error"] == "down"
+    assert question["question"] == "Rent or rent out?"
+    # What the model got: the question in the dialog, then the proposal as the current draft.
+    assert json.loads(answered["dialog"]) == [
+        {"role": "user", "text": "flat in Prague"},
+        {"role": "assistant", "text": "Rent or rent out?"},
+    ]
+    assert (answered["author"], answered["author_not"], answered["query"]) == (FLAT.author, FLAT.author_not, FLAT.query)
+    assert answered["current"] is None
+    assert json.loads(refined["current"]) == {"author": FLAT.author, "author_not": FLAT.author_not, "query": FLAT.query}
+
+
+def test_turns_of_an_abandoned_draft_stay_unlinked_and_apart_from_the_next(db):
+    flow, _, _ = make_flow(db, FLAT, Proposal("a" * 200, None, "q"), FLAT)
+    run(flow.start(USER, "flat"))
+    run(flow.start(USER, "bike"))
+    run(flow.on_text(USER, "used bike"))
+    turns = turns_of(db)
+    assert [(t["message"], t["outcome"], t["subscription_id"]) for t in turns] == [
+        ("flat", "proposal", None),
+        ("bike", "too_long", None),
+        ("used bike", "proposal", None),
+    ]
+    assert turns[0]["session"] != turns[1]["session"] == turns[2]["session"]
 
 
 def test_a_message_after_a_proposal_refines_it_and_only_the_newest_buttons_work(db):
@@ -537,6 +595,14 @@ def test_editsub_makes_the_subscription_the_draft_and_saves_into_it(db):
     assert text == EN.updated.format(id=sub)
     assert keyboard == [[WebApp("Open subscriptions", "https://barabot.example/app/")]]
     assert drafts.get(db, USER) is None
+    # The refinement is traced to the subscription it changed, and both texts are kept.
+    assert [(t["message"], t["subscription_id"]) for t in turns_of(db)] == [("up to 500 euro", sub)]
+    conn = connect(db)
+    try:
+        revisions = conn.execute("SELECT revision, query FROM subscription_revisions WHERE subscription_id = ?", (sub,))
+        assert [tuple(r) for r in revisions] == [(1, "шоссейный"), (2, cheaper.query)]
+    finally:
+        conn.close()
 
 
 def test_editsub_cancel_keeps_the_subscription_and_another_users_subscription_is_missing(db):

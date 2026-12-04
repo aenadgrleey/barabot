@@ -51,7 +51,10 @@ class FakeDecider:
         if photos and self.reject_photos:
             raise PhotosRejected("image rejected")
         answers = self.photo_answers if photos else self.text_answers
-        return [Decision(s.id, 0.95, answers.get(s.query, "does_not_fit"), 0.9, 2 if photos else 1) for s in subs]
+        return [
+            Decision(s.id, 0.95, answers.get(s.query, "does_not_fit"), 0.9, 2 if photos else 1, decider="fake/m#p")
+            for s in subs
+        ]
 
 
 def run(tmp_path: Path, scenario, decider=None, subs=()):
@@ -157,6 +160,30 @@ def test_edit_and_delete_produce_new_versions(tmp_path):
     assert run(tmp_path, scenario) == "version 3: 0 match(es)"
     listing_row = row(tmp_path / "barabot.sqlite")
     assert (listing_row["removed"], listing_row["text"], listing_row["media"]) == (1, "", "[]")
+
+
+def test_every_decided_version_keeps_its_content_and_decider(tmp_path):
+    async def scenario(db, processor, ingest):
+        await ingest.save_message(photo(10, "900 EUR"))
+        assert await result(1) == "version 1: 0 match(es)"
+        await ingest.save_message(photo(10, "850 EUR"))
+        assert await result(2) == "version 2: 0 match(es)"
+        await ingest.mark_deleted(DeletedMessages(CHAT, [10]))
+        return await result(3)
+
+    assert run(tmp_path, scenario, subs=[("квартира", [CHAT], True)]) == "version 3: 0 match(es)"
+    conn = connect(tmp_path / "barabot.sqlite")
+    try:
+        versions = conn.execute("SELECT version, text, media FROM listing_versions ORDER BY version").fetchall()
+        deciders = conn.execute("SELECT version, decider FROM matches ORDER BY version").fetchall()
+    finally:
+        conn.close()
+    # The removed version 3 had nothing to decide.
+    assert [(v["version"], v["text"], json.loads(v["media"])) for v in versions] == [
+        (1, "900 EUR", [{"type": "photo", "id": 10}]),
+        (2, "850 EUR", [{"type": "photo", "id": 10}]),
+    ]
+    assert [tuple(d) for d in deciders] == [(1, "fake/m#p"), (2, "fake/m#p")]
 
 
 def test_concurrent_events_leave_one_live_run(tmp_path):

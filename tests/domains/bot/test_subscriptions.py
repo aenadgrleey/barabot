@@ -95,6 +95,27 @@ def test_chats_reject_a_kind_or_status_outside_the_schema(db):
     conn.close()
 
 
+def test_every_text_revision_is_kept(db):
+    sub = subscriptions.save(db, user_id=5, author="сдаёт жильё", query="квартира", chats=[-100])
+    assert sub is not None
+    sub_id = sub.id
+    subscriptions.save(db, user_id=5, subscription_id=sub_id, chats=[-200])  # chats alone: same revision
+    subscriptions.save(db, user_id=5, subscription_id=sub_id, query="квартира с балконом", author_not="ищет жильё")
+    conn = connect(db)
+    try:
+        rows = conn.execute(
+            "SELECT revision, author, author_not, query FROM subscription_revisions WHERE subscription_id = ? "
+            "ORDER BY revision",
+            (sub_id,),
+        ).fetchall()
+    finally:
+        conn.close()
+    assert [tuple(r) for r in rows] == [
+        (1, "сдаёт жильё", None, "квартира"),
+        (2, "сдаёт жильё", "ищет жильё", "квартира с балконом"),
+    ]
+
+
 def test_one_chat_named_twice_is_linked_once(db):
     sub_id = subscriptions.save(db, user_id=1, author="a", query="q", chats=["@Chat_one", "https://t.me/chat_one"]).id
     other = subscriptions.save(db, user_id=2, author="a", query="q", chats=["chat_one"]).id

@@ -18,7 +18,9 @@ chat list both keep them. `named_chats` is the list the user wrote: the
 chats a folder brought in are left out.
 
 `revision` counts changes to the text the decider reads: author,
-author_not and query. Changing only the chats keeps it.
+author_not and query. Changing only the chats keeps it. Every revision's
+text is also kept in `subscription_revisions`, since matches name the
+revision they decided.
 """
 
 from __future__ import annotations
@@ -116,6 +118,7 @@ def save(
                         (user_id, *text),
                     ).fetchone()["id"]
                 )
+                _keep_revision(conn, sub_id)
             else:
                 sub_id = current.id
                 if text != (current.author, current.query, current.author_not):
@@ -124,6 +127,7 @@ def save(
                         "WHERE id = ?",
                         (*text, sub_id),
                     )
+                    _keep_revision(conn, sub_id)
             if refs is not None:
                 conn.execute("DELETE FROM subscription_chats WHERE subscription_id = ?", (sub_id,))
                 _link_chats(conn, sub_id, refs)
@@ -154,6 +158,14 @@ def named_chats(row: SubscriptionRow) -> list[ChatRef]:
     """The chats the user named, without the ones extracted from a folder this subscription names."""
     refs = {chat.ref for chat in row.chats}
     return [chat.ref for chat in row.chats if chat.folder is None or chat.folder not in refs]
+
+
+def _keep_revision(conn: sqlite3.Connection, subscription_id: int) -> None:
+    conn.execute(
+        "INSERT OR IGNORE INTO subscription_revisions (subscription_id, revision, author, author_not, query) "
+        "SELECT id, revision, author, author_not, query FROM subscriptions WHERE id = ?",
+        (subscription_id,),
+    )
 
 
 def deactivate(db_path: Path, subscription_id: int, *, user_id: int | None = None) -> bool:

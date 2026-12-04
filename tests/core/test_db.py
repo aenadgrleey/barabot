@@ -82,6 +82,32 @@ def test_migrate_adds_columns_to_tables_created_by_older_code(tmp_path: Path):
     assert {"subscriptions", "subscription_chats", "matches"} <= tables
 
 
+def test_migrate_seeds_the_history_tables_with_what_an_older_database_kept(tmp_path: Path):
+    path = tmp_path / "old.sqlite"
+    migrate(path)
+    conn = connect(path)
+    conn.executescript(
+        "DROP TABLE listing_versions; DROP TABLE subscription_revisions; DROP TABLE draft_turns;"
+        "INSERT INTO subscriptions (id, user_id, author, query, revision) VALUES (1, 5, 'a', 'q2', 2);"
+        # decided with matches; decided without matches; a newer version not decided yet
+        "INSERT INTO listings (chat_id, album, ref, rev, text, media, version, decided_version) VALUES "
+        "(1, 0, 5, 1, 'decided', '[]', 3, 3), (1, 0, 6, 1, 'no subs', '[]', 1, 1), (1, 0, 7, 1, 'new', '[]', 2, 1);"
+        "INSERT INTO matches (chat_id, album, ref, version, subscription_id, author_p, choice, confidence, round, "
+        "matched) VALUES (1, 0, 5, 3, 1, 0.9, 'fits', 0.9, 1, 1), (1, 0, 7, 1, 1, 0.9, 'fits', 0.9, 1, 1);"
+    )
+    conn.close()
+
+    migrate(path)
+    migrate(path)  # idempotent
+
+    conn = connect(path)
+    versions = conn.execute("SELECT ref, version, text FROM listing_versions").fetchall()
+    revisions = conn.execute("SELECT subscription_id, revision, query FROM subscription_revisions").fetchall()
+    conn.close()
+    assert [tuple(r) for r in versions] == [(5, 3, "decided")]
+    assert [tuple(r) for r in revisions] == [(1, 2, "q2")]
+
+
 def test_migrate_moves_old_subscription_chat_ids_into_chats(tmp_path: Path):
     path = tmp_path / "old.sqlite"
     old = connect(path)
