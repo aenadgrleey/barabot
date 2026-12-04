@@ -1,0 +1,28 @@
+# One Tailscale node per barabot installation, each with its own HTTPS name on port 443:
+#
+#   tailscaled-barabot@prod    node barabot          https://barabot.ilish-leaffish.ts.net
+#   tailscaled-barabot@stage   node barabot-stage    https://barabot-stage.ilish-leaffish.ts.net
+#
+# claude.ai only connects to MCP servers on port 443, and one name has one 443. Userspace
+# networking leaves the host's tailscale0 to the main tailscaled; Funnel still proxies to
+# 127.0.0.1 (8765 for prod, 8766 for stage). State: /var/lib/tailscale-%i.
+#
+#   tailscale --socket=/run/tailscale-%i/tailscaled.sock status
+#   tailscale --socket=/run/tailscale-%i/tailscaled.sock funnel status
+#
+# Installed by hand, see README: Web server and Stage.
+
+[Unit]
+Description=Tailscale node for barabot %i (userspace)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=/usr/sbin/tailscaled --tun=userspace-networking --port=0 --statedir=/var/lib/tailscale-%i --socket=/run/tailscale-%i/tailscaled.sock
+RuntimeDirectory=tailscale-%i
+StateDirectory=tailscale-%i
+StateDirectoryMode=0700
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target

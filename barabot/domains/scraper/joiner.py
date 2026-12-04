@@ -191,12 +191,14 @@ class ChatJoiner:
         *,
         pause: float = JOIN_PAUSE,
         interval: float = ROUND_INTERVAL,
+        retry: tuple[str, str] = (REQUESTED_RETRY, FAILED_RETRY),
     ) -> None:
         self._db_path = db_path
         self._client = client
         self._photos_dir = photos_dir
         self._pause = pause
         self._interval = interval
+        self._retry = retry  # when requested and failed chats are due again, as SQLite datetime modifiers
 
     async def run_forever(self) -> None:
         while True:
@@ -343,7 +345,7 @@ class ChatJoiner:
                 "     OR (c.status = 'requested' AND c.updated_at <= datetime('now', ?)) "
                 "     OR (c.status = 'failed' AND c.updated_at <= datetime('now', ?))) "
                 "ORDER BY c.status = 'pending' DESC, c.id",
-                (REQUESTED_RETRY, FAILED_RETRY),
+                self._retry,
             ).fetchall()
             return [Due(row["id"], ref_from_row(row["kind"], row["value"]), ChatStatus(row["status"])) for row in rows]
         finally:
@@ -449,8 +451,8 @@ class ChatJoiner:
 class JoinerService:
     """`ChatJoiner` as a service: rounds run in a task from start() until stop()."""
 
-    def __init__(self, db_path: Path, client: Any, photos_dir: Path) -> None:
-        self._joiner = ChatJoiner(db_path, client, photos_dir)
+    def __init__(self, joiner: ChatJoiner) -> None:
+        self._joiner = joiner
         self._task: asyncio.Task[None] | None = None
 
     async def start(self) -> None:

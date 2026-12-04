@@ -133,6 +133,23 @@ def _web() -> WebConfig:
     return WebConfig(public_url=public_url, port=int(raw_port))
 
 
+def _mirror(environment: DeployEnvironment) -> Path | None:
+    """MIRROR_FROM: the root of another installation whose listings this one reads instead of Telegram."""
+    raw = os.getenv("MIRROR_FROM", "").strip()
+    if not raw:
+        return None
+    if environment is not DeployEnvironment.develop:
+        raise RuntimeError("MIRROR_FROM is for develop installations such as stage; prod reads Telegram")
+    root = Path(raw)
+    if not root.is_absolute():
+        raise RuntimeError(f"MIRROR_FROM must be an absolute path, got {raw!r}")
+    if not (root / "data" / "barabot.sqlite").is_file():
+        raise RuntimeError(f"MIRROR_FROM has no barabot database: {root / 'data' / 'barabot.sqlite'}")
+    if root.resolve() == PROJECT_ROOT.resolve():
+        raise RuntimeError("MIRROR_FROM must name another installation, not this one")
+    return root
+
+
 def _mcp() -> McpConfig:
     return McpConfig(
         login_client_id=_file_value("TELEGRAM_LOGIN_CLIENT_ID", "mcp.env", "MCP connector"),
@@ -168,6 +185,8 @@ class Config:
     web: WebConfig
     mcp: McpConfig
     drafter: DrafterConfig
+    # MIRROR_FROM: root of the installation whose database the mirror scraper reads; None reads Telegram
+    mirror_from: Path | None = None
 
     scraper_session_path: Path = field(default_factory=lambda: PROJECT_ROOT / "config" / "scraper.session")
     bot_session_path: Path = field(default_factory=lambda: PROJECT_ROOT / "config" / "bot.session")
@@ -245,4 +264,5 @@ def load() -> Config:
         web=_web(),
         mcp=_mcp(),
         drafter=_drafter(),
+        mirror_from=_mirror(environment),
     )

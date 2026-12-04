@@ -69,6 +69,8 @@ from barabot.domains.processor.matching import Decider
 from barabot.domains.processor.stats import StatsReporter
 from barabot.domains.scraper import JoinerService, ScraperService
 from barabot.domains.scraper.ingest import MessageIngest
+from barabot.domains.scraper.joiner import ChatJoiner
+from barabot.domains.scraper.mirror import MirrorJoiner, MirrorScraper, Source
 from barabot.domains.scraper.photos import PhotoDownloader
 from barabot.domains.scraper.service import joined_chat_ids, make_client
 
@@ -119,8 +121,9 @@ def _check_config() -> int:
         for command in dict.fromkeys([SETUP_COMMAND, *pending]):
             print(f"  {command}", file=sys.stderr)
         return 2
+    scraper = f"mirror:{cfg.mirror_from}" if cfg.mirror_from else cfg.telegram.backend
     print(
-        f"barabot config ok: scraper={cfg.telegram.backend} watch_chats={len(cfg.watch_chats)} "
+        f"barabot config ok: scraper={scraper} watch_chats={len(cfg.watch_chats)} "
         f"log_level={cfg.log_level} decider={cfg.decider.name} web={cfg.web.public_url} mcp={cfg.web.mcp_url}"
     )
     return 0
@@ -168,15 +171,24 @@ def _build_services(
     drafter: ModelDrafter,
 ) -> list[Service]:
     """Construct all services. Add a new domain by adding one line here."""
-    # One Telegram user session for reading and joining. ScraperService connects it,
-    # so it comes first and stops last.
-    tg_client = make_client(cfg)
     chat_photos = cfg.media_dir / "chat-photos"  # the joiner writes them, the Mini App serves them
+    ingest = MessageIngest(cfg.db_path, processor.schedule)
+    services: list[Service]
+    if cfg.mirror_from is not None:
+        # Stage: listings come from another installation's database, chats from the chats it joined.
+        source = Source(cfg.mirror_from)
+        services = [MirrorScraper(cfg, source, ingest), JoinerService(MirrorJoiner(cfg.db_path, source, chat_photos))]
+    else:
+        # One Telegram user session for reading and joining. ScraperService connects it,
+        # so it comes first and stops last.
+        tg_client = make_client(cfg)
+        services = [
+            ScraperService(cfg, tg_client, ingest, photos),
+            JoinerService(ChatJoiner(cfg.db_path, tg_client, chat_photos)),
+        ]
     # The Mini App's language menu switches the bot's language too.
     bot_service = BotService(cfg, bot, menu_url=miniapp.page_url(cfg.web.public_url), drafter=drafter)
-    services: list[Service] = [
-        ScraperService(cfg, tg_client, MessageIngest(cfg.db_path, processor.schedule), photos),
-        JoinerService(cfg.db_path, tg_client, chat_photos),
+    services += [
         bot_service,
         # Each domain builds its own app; the web server only puts them under one URL.
         WebService(
