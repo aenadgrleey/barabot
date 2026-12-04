@@ -44,3 +44,4 @@ deploy/
 
 # Editor backups
 *~
+bench/drafter/runs/
