@@ -12,7 +12,7 @@ from dbos import DBOS
 
 from barabot.core import durable
 from barabot.core.db import ListingKey, connect, migrate
-from barabot.domains.bot import reach, subscriptions
+from barabot.domains.bot import language, reach, subscriptions
 from barabot.domains.bot.notifier import (
     MATCHED,
     REMOVED,
@@ -24,6 +24,7 @@ from barabot.domains.bot.notifier import (
     target,
     workflow_id,
 )
+from barabot.domains.bot.texts import EN, RU
 from barabot.domains.processor.listing import ListingProcessor
 from barabot.domains.processor.matching import Decision
 from barabot.domains.scraper.ingest import MessageIngest
@@ -63,11 +64,18 @@ def test_target(removed, matched, seen, expected):
 
 
 def test_render():
-    assert render(MATCHED, "https://t.me/x/1", ["квартира", "у метро"]) == (
+    assert render(MATCHED, "https://t.me/x/1", ["квартира", "у метро"], EN) == (
         'Matches "квартира", "у метро"\nhttps://t.me/x/1'
     )
-    assert render(UNMATCHED, "https://t.me/x/1", []) == "Edited, no longer matches\nhttps://t.me/x/1"
-    assert render(REMOVED, None, []) == "The listing was deleted"
+    assert render(UNMATCHED, "https://t.me/x/1", [], EN) == "Edited, no longer matches\nhttps://t.me/x/1"
+    assert render(REMOVED, None, [], EN) == "The listing was deleted"
+
+
+def test_render_in_russian():
+    assert render(MATCHED, "https://t.me/x/1", ["квартира", "у метро"], RU) == (
+        "Подходит под «квартира», «у метро»\nhttps://t.me/x/1"
+    )
+    assert render(REMOVED, None, [], RU) == "Объявление удалено"
 
 
 # --- end to end --------------------------------------------------------------
@@ -168,6 +176,17 @@ def test_a_match_is_sent_once_and_edited_as_the_listing_changes(tmp_path):
         "The listing was deleted",
     ]
     assert all(m == 1 for _, m, _ in bot.edits)
+
+
+def test_a_russian_user_is_notified_in_russian(tmp_path):
+    async def scenario(db, ingest):
+        language.choose(db, USER, "ru")
+        await ingest.save_message(msg("балкон"))
+        assert await processed(1) == "version 1: 1 match(es)"
+        assert await notified(1) == "5 sent"
+
+    bot = run(tmp_path, scenario)
+    assert bot.sent[0][2] == "Подходит под «балкон»\nhttps://t.me/c/1234567890/10"
 
 
 def test_a_public_chat_links_by_username(tmp_path):

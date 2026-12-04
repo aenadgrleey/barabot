@@ -159,6 +159,16 @@
   .remove:disabled { opacity: 0.5; cursor: default; }
   .section.removing { opacity: 0; transform: scale(0.98); transition: opacity 0.2s, transform 0.2s; }
 
+  /* Language: the value sits on the right; a transparent native select over the row opens the picker. */
+  .row.picker { cursor: pointer; }
+  .row.picker:active { background: color-mix(in srgb, var(--text) 8%, transparent); }
+  .picker .row-main { font-size: var(--body-size); }
+  .picker-value { flex: none; display: flex; align-items: center; gap: 6px; color: var(--hint);
+                  font-size: var(--body-size); }
+  .picker-value svg { width: 8px; height: 13px; opacity: 0.7; }
+  .picker select { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; border: 0;
+                   cursor: pointer; font-size: 16px; -webkit-appearance: none; appearance: none; }
+
   /* Loading and errors */
   .state { min-height: 60vh; display: flex; flex-direction: column; align-items: center; justify-content: center;
            text-align: center; padding: 24px; color: var(--hint); font-size: 15px; }
@@ -181,13 +191,96 @@
 <body>
 <div id="root"><div class="state"><div class="spinner"></div></div></div>
 <script>
-const STATUS = {
-  pending: "joining soon",
-  joined: "watching",
-  requested: "waiting for admin approval",
-  failed: "cannot join",
-  expanded: "folder",
+// The page speaks the user's bot language; the language menu changes it for the bot too.
+// Counts use Intl.PluralRules forms: Russian needs one, few and many.
+const STRINGS = {
+  en: {
+    status: {
+      pending: "joining soon",
+      joined: "watching",
+      requested: "waiting for admin approval",
+      failed: "cannot join",
+      expanded: "folder",
+    },
+    chats: { one: "{n} chat", other: "{n} chats" },
+    subscriptions: { one: "{n} subscription", other: "{n} subscriptions" },
+    unnamedChat: "Unnamed chat",
+    subscription: "Subscription",
+    who: "Who",
+    skip: "Skip",
+    openBot: "Open the bot",
+    blockedTitle: "The bot cannot message you",
+    blockedText: "You get no listings until you open the bot and press Start or Unblock.",
+    emptyTitle: "No subscriptions yet",
+    emptyText: "Tap “Add subscription” and tell the bot what to look for.",
+    heroText: "Barabot reads these chats and sends you the listings that match.",
+    footer: "Matching listings arrive in your chat with the bot.",
+    add: "Add subscription",
+    remove: "Remove subscription",
+    removeAsk: "Remove “{query}”? The bot stops sending listings for it.",
+    removeFailed: "Could not remove the subscription. Try again later.",
+    language: "Language",
+    languageFooter: "The bot and this app both use it.",
+    languageFailed: "Couldn't change the language. Try again.",
+    failed: "Something went wrong. Try again later.",
+    unreachable: "Barabot is not reachable. Try again in a minute.",
+    openFromBot: "Open this page from the bot in Telegram.",
+  },
+  ru: {
+    status: {
+      pending: "скоро вступление",
+      joined: "отслеживается",
+      requested: "ждёт одобрения админа",
+      failed: "не удаётся вступить",
+      expanded: "папка",
+    },
+    chats: { one: "{n} чат", few: "{n} чата", many: "{n} чатов", other: "{n} чата" },
+    subscriptions: { one: "{n} подписка", few: "{n} подписки", many: "{n} подписок", other: "{n} подписки" },
+    unnamedChat: "Чат без названия",
+    subscription: "Подписка",
+    who: "Кто",
+    skip: "Кроме",
+    openBot: "Открыть бота",
+    blockedTitle: "Бот не может вам написать",
+    blockedText: "Объявления не придут, пока вы не откроете бота и не нажмёте «Запустить» или «Разблокировать».",
+    emptyTitle: "Подписок пока нет",
+    emptyText: "Нажмите «Добавить подписку» и расскажите боту, что искать.",
+    heroText: "Barabot читает эти чаты и присылает подходящие объявления.",
+    footer: "Подходящие объявления приходят в чат с ботом.",
+    add: "Добавить подписку",
+    remove: "Удалить подписку",
+    removeAsk: "Удалить «{query}»? Бот перестанет присылать по ней объявления.",
+    removeFailed: "Не удалось удалить подписку. Попробуйте позже.",
+    language: "Язык",
+    languageFooter: "На нём говорят бот и это приложение.",
+    languageFailed: "Не удалось сменить язык. Попробуйте ещё раз.",
+    failed: "Что-то пошло не так. Попробуйте позже.",
+    unreachable: "Barabot недоступен. Попробуйте через минуту.",
+    openFromBot: "Откройте эту страницу из бота в Telegram.",
+  },
 };
+// Each language is named in itself.
+const LANGUAGES = [["en", "English"], ["ru", "Русский"]];
+
+let lang = "en";
+const t = () => STRINGS[lang];
+
+function count(n, forms) {
+  const form = forms[new Intl.PluralRules(lang).select(n)] || forms.other;
+  return form.replace("{n}", n);
+}
+
+function setLang(value) {
+  lang = STRINGS[value] ? value : "en";
+  document.documentElement.lang = lang;
+}
+
+// Before the server answers, follow the Telegram app, like the bot does.
+function telegramLang() {
+  const user = tg && tg.initDataUnsafe && tg.initDataUnsafe.user;
+  const code = (user && user.language_code) || "";
+  return code.toLowerCase().split("-")[0] === "ru" ? "ru" : "en";
+}
 
 // Telegram's peer avatar gradients.
 const AVATAR_COLORS = [
@@ -203,7 +296,9 @@ const ICONS = {
   bell: "M12 2.5a6 6 0 0 1 6 6v3.6l1.6 3.1A1 1 0 0 1 18.7 17H5.3a1 1 0 0 1-.9-1.8L6 12.1V8.5a6 6 0 0 1 6-6Zm-2.6 15.5h5.2a2.6 2.6 0 0 1-5.2 0Z",
   inbox: "M5.4 4h13.2a2 2 0 0 1 1.9 1.4l2 6.6c.1.2.1.4.1.6V18a2 2 0 0 1-2 2H3.4a2 2 0 0 1-2-2v-5.4c0-.2 0-.4.1-.6l2-6.6A2 2 0 0 1 5.4 4Zm0 2-1.8 6H8a1 1 0 0 1 1 1 3 3 0 0 0 6 0 1 1 0 0 1 1-1h4.4l-1.8-6H5.4Z",
   chevron: "M1.3 1.3a1 1 0 0 1 1.4 0l5 5a1 1 0 0 1 0 1.4l-5 5a1 1 0 1 1-1.4-1.4L5.6 7 1.3 2.7a1 1 0 0 1 0-1.4Z",
+  updown: "M5 1.2 9 5.6H1L5 1.2Zm0 13.6L1 10.4h8L5 14.8Z",
 };
+const VIEWBOXES = { chevron: "0 0 8.7 14", updown: "0 0 10 16" };
 
 let tg = null;
 // The last data from the server; a removal updates it in place and renders again.
@@ -218,7 +313,7 @@ function el(tag, attrs, ...children) {
 
 function icon(name, size) {
   const svg = document.createElementNS(SVG_NS, "svg");
-  svg.setAttribute("viewBox", name === "chevron" ? "0 0 8.7 14" : "0 0 24 24");
+  svg.setAttribute("viewBox", VIEWBOXES[name] || "0 0 24 24");
   svg.setAttribute("fill", "currentColor");
   svg.setAttribute("aria-hidden", "true");
   if (size) { svg.setAttribute("width", size); svg.setAttribute("height", size); }
@@ -257,7 +352,7 @@ function username(chat) {
 function chatName(chat) {
   if (chat.title) return chat.title;
   if (username(chat)) return username(chat);
-  if (isId(chat.chat)) return "Unnamed chat";
+  if (isId(chat.chat)) return t().unnamedChat;
   return chat.chat.replace(/^https?:\/\//i, "");
 }
 
@@ -309,10 +404,10 @@ function chatLink(chat) {
   return null;
 }
 
-function chatRow(chat, inFolder, count) {
-  const status = chat.status === "expanded" ? "folder · " + (count === 1 ? "1 chat" : count + " chats") : null;
-  const subtitle = el("div", { className: "row-subtitle" },
-    el("span", { className: chat.status }, status || STATUS[chat.status] || chat.status));
+function chatRow(chat, inFolder, children) {
+  const status = t().status[chat.status] || chat.status;
+  const label = chat.status === "expanded" ? status + " · " + count(children, t().chats) : status;
+  const subtitle = el("div", { className: "row-subtitle" }, el("span", { className: chat.status }, label));
   if (chat.title && username(chat)) subtitle.append(" · " + username(chat));
   const link = chatLink(chat);
   const row = el(link ? "a" : "div", { className: "row chat" + (inFolder ? " in-folder" : "") },
@@ -332,10 +427,10 @@ function chatRow(chat, inFolder, count) {
 }
 
 function subscription(sub) {
-  const facts = el("dl", { className: "facts" }, el("dt", {}, "Who"), el("dd", {}, sub.author));
-  if (sub.author_not) facts.append(el("dt", {}, "Skip"), el("dd", {}, sub.author_not));
+  const facts = el("dl", { className: "facts" }, el("dt", {}, t().who), el("dd", {}, sub.author));
+  if (sub.author_not) facts.append(el("dt", {}, t().skip), el("dd", {}, sub.author_not));
   const chats = sub.chats.filter((chat) => chat.status !== "expanded").length;
-  const kind = "Subscription · " + (chats === 1 ? "1 chat" : chats + " chats");
+  const kind = t().subscription + " · " + count(chats, t().chats);
   const section = el("div", { className: "section" },
     el("div", { className: "details" },
       el("div", { className: "details-main" },
@@ -357,7 +452,7 @@ function subscription(sub) {
 }
 
 function removeButton(sub, section) {
-  const button = el("button", { type: "button", className: "row remove", textContent: "Remove subscription" });
+  const button = el("button", { type: "button", className: "row remove", textContent: t().remove });
   button.addEventListener("click", () => removeSubscription(sub, section, button));
   return button;
 }
@@ -381,7 +476,7 @@ function tell(text) {
 
 async function removeSubscription(sub, section, button) {
   haptic("warning");
-  if (!(await ask("Remove “" + sub.query + "”? The bot stops sending listings for it."))) return;
+  if (!(await ask(t().removeAsk.replace("{query}", sub.query)))) return;
   button.disabled = true;
   let response;
   try {
@@ -390,14 +485,14 @@ async function removeSubscription(sub, section, button) {
   } catch (e) {
     button.disabled = false;
     haptic("error");
-    return tell("Barabot is not reachable. Try again in a minute.");
+    return tell(t().unreachable);
   }
   // 404 means it is already gone, which is what the user asked for.
   if (!response.ok && response.status !== 404) {
     const data = await response.json().catch(() => ({}));
     button.disabled = false;
     haptic("error");
-    return tell(data.error || "Could not remove the subscription. Try again later.");
+    return tell(data.error || t().removeFailed);
   }
   haptic("success");
   section.classList.add("removing");
@@ -425,7 +520,7 @@ function openBot(link) {
 
 function blockedAlert(botLink) {
   const action = el("a", { className: "row action", href: botLink },
-    el("div", { className: "row-main" }, "Open the bot"),
+    el("div", { className: "row-main" }, t().openBot),
     el("div", { className: "chevron" }, icon("chevron")));
   action.addEventListener("click", (event) => {
     event.preventDefault();
@@ -435,10 +530,48 @@ function blockedAlert(botLink) {
     el("div", { className: "row" },
       el("div", { className: "alert-icon" }, icon("alert")),
       el("div", { className: "row-main" },
-        el("div", { className: "row-title" }, "The bot cannot message you"),
-        el("div", { className: "row-subtitle" },
-          "You get no listings until you open the bot and press Start or Unblock."))),
+        el("div", { className: "row-title" }, t().blockedTitle),
+        el("div", { className: "row-subtitle" }, t().blockedText))),
     action);
+}
+
+// A settings row like Telegram's: the current value on the right. A transparent native <select>
+// covers the row, so a tap opens the system picker.
+function languagePicker(onChange) {
+  const select = el("select");
+  for (const [code, name] of LANGUAGES) select.append(el("option", { value: code, textContent: name }));
+  select.value = lang;
+  select.addEventListener("change", () => onChange(select.value));
+  const name = LANGUAGES.find(([code]) => code === lang)[1];
+  return [
+    el("div", { className: "section" },
+      el("label", { className: "row picker" },
+        el("div", { className: "row-main" }, t().language),
+        el("div", { className: "picker-value" }, name, icon("updown")),
+        select)),
+    el("div", { className: "section-footer" }, t().languageFooter),
+  ];
+}
+
+async function changeLanguage(value) {
+  if (value === lang) return;
+  haptic("select");
+  const before = lang;
+  setLang(value);
+  render(current);
+  try {
+    const response = await fetch("api/language", {
+      method: "POST",
+      headers: { Authorization: "tma " + tg.initData, "Content-Type": "application/json" },
+      body: JSON.stringify({ language: value }),
+    });
+    if (!response.ok) throw new Error(response.status);
+  } catch (e) {
+    setLang(before);
+    render(current);
+    haptic("error");
+    tell(t().languageFailed);
+  }
 }
 
 let uncollapse = null;
@@ -451,22 +584,22 @@ function render(data) {
   root.replaceChildren();
   const subs = data.subscriptions;
   const blocked = data.notifications_blocked;
+  addButton(data.bot_link);
   // The warning goes above the list: nothing there works until the bot can write.
   if (subs.length === 0) {
     if (blocked) root.append(blockedAlert(data.bot_link));
-    const empty = hero("inbox", "No subscriptions yet",
-      "Tap “Add subscription” and tell the bot what to look for.");
+    const empty = hero("inbox", t().emptyTitle, t().emptyText);
     root.append(blocked ? empty : el("div", { className: "centered" }, empty));
+    root.append(...languagePicker(changeLanguage));
     window.scrollTo(0, 0);
     return;
   }
-  const top = hero("bell", subs.length === 1 ? "1 subscription" : subs.length + " subscriptions",
-    "Barabot reads these chats and sends you the listings that match.");
+  const top = hero("bell", count(subs.length, t().subscriptions), t().heroText);
   root.append(top);
   if (blocked) root.append(blockedAlert(data.bot_link));
   for (const sub of subs) root.append(subscription(sub));
-  root.append(el("div", { className: "section-footer" },
-    "Matching listings arrive in your chat with the bot."));
+  root.append(el("div", { className: "section-footer" }, t().footer));
+  root.append(...languagePicker(changeLanguage));
   uncollapse = collapse(top);
 }
 
@@ -558,21 +691,28 @@ function paintChrome() {
 }
 
 // Subscriptions are added in the chat with the bot. The start parameter makes the bot begin /addsub.
+// Made once; a re-render only changes its text.
+let addButtonNode = null;
+
 function addButton(botLink) {
-  const button = el("button", { type: "button", textContent: "Add subscription" });
-  button.addEventListener("click", () => {
-    haptic("medium");
-    tg.openTelegramLink(botLink + "?start=addsub");
-    tg.close();
-  });
-  document.body.append(el("div", { className: "bottombar" }, button));
+  if (!addButtonNode) {
+    addButtonNode = el("button", { type: "button" });
+    addButtonNode.addEventListener("click", () => {
+      haptic("medium");
+      tg.openTelegramLink(botLink + "?start=addsub");
+      tg.close();
+    });
+    document.body.append(el("div", { className: "bottombar" }, addButtonNode));
+  }
+  addButtonNode.textContent = t().add;
 }
 
 async function load() {
   tg = window.Telegram && window.Telegram.WebApp;
+  setLang(telegramLang());
   if (!tg || !tg.initData) {
     tg = null;
-    return fail("Open this page from the bot in Telegram.");
+    return fail(t().openFromBot);
   }
   if (tg.platform === "android" || tg.platform === "android_x") document.documentElement.classList.add("android");
   tg.ready();
@@ -581,12 +721,12 @@ async function load() {
   tg.onEvent("themeChanged", paintChrome);
   try {
     const response = await fetch("api/subscriptions", { headers: { Authorization: "tma " + tg.initData } });
-    const data = await response.json();
-    if (!response.ok) return fail(data.error || "Something went wrong. Try again later.");
-    render(data);
-    addButton(data.bot_link);
+    const body = await response.json();
+    if (!response.ok) return fail(body.error || t().failed);
+    setLang(body.language);
+    render(body);
   } catch (e) {
-    fail("Barabot is not reachable. Try again in a minute.");
+    fail(t().unreachable);
   }
 }
 

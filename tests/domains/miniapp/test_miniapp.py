@@ -10,7 +10,7 @@ from starlette.testclient import TestClient
 from barabot.api import BarabotApi
 from barabot.core.db import connect, migrate
 from barabot.core.web import compose
-from barabot.domains.bot import reach, subscriptions
+from barabot.domains.bot import language, reach, subscriptions
 from barabot.domains.mcp import server as mcp
 from barabot.domains.mcp.telegram_login import TelegramLogin
 from barabot.domains.miniapp import init_data
@@ -21,18 +21,22 @@ TOKEN = "777000:bot-secret"
 USER_ID = 4242
 
 
-def make_init_data(user_id=USER_ID, *, token=TOKEN, auth_date=None, **extra):
+def make_init_data(user_id=USER_ID, *, token=TOKEN, auth_date=None, language_code=None, **extra):
+    user = {"id": user_id, "first_name": "Nash"}
+    if language_code:
+        user["language_code"] = language_code
     fields = {
         "auth_date": str(int(time.time()) if auth_date is None else auth_date),
         "query_id": "AAH",
-        "user": json.dumps({"id": user_id, "first_name": "Nash"}),
+        "user": json.dumps(user),
         **extra,
     }
     return urlencode({**fields, "hash": init_data.sign(fields, token)})
 
 
-def test_valid_init_data_gives_the_user_id():
-    assert init_data.verify(make_init_data(), TOKEN) == USER_ID
+def test_valid_init_data_gives_the_user():
+    assert init_data.verify(make_init_data(), TOKEN) == init_data.WebAppUser(USER_ID, None)
+    assert init_data.verify(make_init_data(language_code="ru"), TOKEN).language_code == "ru"
 
 
 @pytest.mark.parametrize(
@@ -58,12 +62,35 @@ def db(tmp_path):
     return path
 
 
+class BotLanguage:
+    """The bot's side of the language menu, without Telegram: it records whose menu it redid."""
+
+    def __init__(self, db):
+        self.db = db
+        self.menus = []
+
+    async def follow_telegram(self, user_id, lang_code):
+        lang, changed = language.seen(self.db, user_id, lang_code)
+        if changed:
+            self.menus.append((user_id, lang))
+        return lang
+
+    async def choose_language(self, user_id, lang):
+        language.choose(self.db, user_id, lang)
+        self.menus.append((user_id, lang))
+
+
 @pytest.fixture
-def client(db):
+def bot_language(db):
+    return BotLanguage(db)
+
+
+@pytest.fixture
+def client(db, bot_language):
     async def bot_link() -> str:
         return "https://t.me/barabot_test_bot"
 
-    app = build_app(BarabotApi(db), db, db.parent / "photos", TOKEN, bot_link)
+    app = build_app(BarabotApi(db), db, db.parent / "photos", TOKEN, bot_link, bot_language)
     with TestClient(app, base_url=PUBLIC) as test_client:
         yield test_client
 
@@ -89,6 +116,34 @@ def test_lists_only_the_users_own_subscriptions(client, db):
     ]
     assert body["notifications_blocked"] is False
     assert body["bot_link"] == "https://t.me/barabot_test_bot"
+    assert body["language"] == "en"
+
+
+def test_the_page_follows_the_telegram_app_until_the_user_picks_a_language(client, db, bot_language):
+    russian_app = {"Authorization": "tma " + make_init_data(language_code="ru")}
+    english_app = {"Authorization": "tma " + make_init_data(language_code="en")}
+    assert client.get("/api/subscriptions", headers=russian_app).json()["language"] == "ru"
+    assert bot_language.menus == [(USER_ID, "ru")]
+
+    response = client.post("/api/language", headers=russian_app, json={"language": "en"})
+    assert response.status_code == 200 and response.json() == {"language": "en"}
+    assert language.get(db, USER_ID) == "en"
+    assert bot_language.menus[-1] == (USER_ID, "en")
+    assert client.get("/api/subscriptions", headers=russian_app).json()["language"] == "en"
+
+    client.post("/api/language", headers=english_app, json={"language": "ru"})
+    assert client.get("/api/subscriptions", headers=english_app).json()["language"] == "ru"
+
+
+@pytest.mark.parametrize("body", [{"language": "de"}, {}, ["ru"], "ru"], ids=["unknown", "missing", "list", "string"])
+def test_a_bad_language_is_refused(client, db, body):
+    response = client.post("/api/language", headers={"Authorization": "tma " + make_init_data()}, json=body)
+    assert response.status_code == 400
+    assert language.get(db, USER_ID) == "en"
+
+
+def test_the_language_needs_valid_init_data(client):
+    assert client.post("/api/language", json={"language": "ru"}).status_code == 401
 
 
 def test_removes_only_the_users_own_subscription(client, db):
@@ -177,7 +232,7 @@ def test_served_under_app_next_to_the_mcp_connector(db):
     login = TelegramLogin("777000", "secret", PUBLIC + mcp.CALLBACK_PATH)
     app = compose(
         [
-            (PATH, build_app(BarabotApi(db), db, db.parent / "photos", TOKEN, Bot().link)),
+            (PATH, build_app(BarabotApi(db), db, db.parent / "photos", TOKEN, Bot().link, BotLanguage(db))),
             ("", mcp.build_app(db, login, Bot(), PUBLIC, port=8765)),
         ]
     )

@@ -27,6 +27,9 @@ link preview shows the post itself. Previews work for public chats, where
 the link goes through the username. A private chat's t.me/c link opens
 only for members and gets no preview.
 
+Messages are in the user's language from `bot_language`, read when the
+message is sent or edited; see `language.py`.
+
 An edit does not notify the user in Telegram, so "unmatched" and "removed"
 are visible only to someone who opens the message.
 
@@ -56,17 +59,13 @@ from dbos._error import DBOSMaxStepRetriesExceeded
 
 from barabot.core.chats import message_link
 from barabot.core.db import ListingKey, connect, transaction
-from barabot.domains.bot import reach
+from barabot.domains.bot import language, reach
+from barabot.domains.bot.texts import Texts, texts
 
 log = logging.getLogger(__name__)
 
 NOTIFY_QUEUE = "notify"
 MATCHED, UNMATCHED, REMOVED = "matched", "unmatched", "removed"
-
-# What the bot says. The link to the post follows on its own line.
-MATCHED_TEXT = "Matches {queries}"
-UNMATCHED_TEXT = "Edited, no longer matches"
-REMOVED_TEXT = "The listing was deleted"
 
 
 class Undeliverable(Exception):
@@ -111,13 +110,13 @@ def target(removed: bool, matched: bool, version: int, shown: Shown | None) -> s
     return None if shown.state == REMOVED else REMOVED
 
 
-def render(state: str, link: str | None, queries: list[str]) -> str:
+def render(state: str, link: str | None, queries: list[str], t: Texts) -> str:
     if state == MATCHED:
-        line = MATCHED_TEXT.format(queries=", ".join(f'"{q}"' for q in queries))
+        line = t.matched.format(queries=", ".join(t.quoted.format(query=q) for q in queries))
     elif state == UNMATCHED:
-        line = UNMATCHED_TEXT
+        line = t.unmatched
     else:
-        line = REMOVED_TEXT
+        line = t.removed
     return f"{line}\n{link}" if link else line
 
 
@@ -236,9 +235,10 @@ class Notifier(DBOSConfiguredInstance):
                 return None
             # A deleted post has nothing left to preview.
             link = None if state == REMOVED else _link(conn, key)
+            t = texts(language.read(conn, user_id))
         finally:
             conn.close()
-        return Outgoing(state, shown.message_id if shown else None, render(state, link, queries))
+        return Outgoing(state, shown.message_id if shown else None, render(state, link, queries, t))
 
     def _record(self, key: ListingKey, version: int, user_id: int, outgoing: Outgoing, message_id: int) -> None:
         conn = connect(self._db_path)

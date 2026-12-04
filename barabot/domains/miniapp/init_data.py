@@ -13,6 +13,7 @@ import hashlib
 import hmac
 import json
 import time
+from dataclasses import dataclass
 from urllib.parse import parse_qsl
 
 MAX_AGE_SECONDS = 24 * 60 * 60  # a Mini App left open keeps the initData it was opened with
@@ -22,6 +23,12 @@ class InvalidInitData(Exception):
     pass
 
 
+@dataclass(frozen=True)
+class WebAppUser:
+    id: int
+    language_code: str | None  # the language of the user's Telegram app, when Telegram sends it
+
+
 def sign(fields: dict[str, str], bot_token: str) -> str:
     """The `hash` Telegram puts next to these fields."""
     check_string = "\n".join(f"{key}={fields[key]}" for key in sorted(fields))
@@ -29,8 +36,8 @@ def sign(fields: dict[str, str], bot_token: str) -> str:
     return hmac.new(secret, check_string.encode(), hashlib.sha256).hexdigest()
 
 
-def verify(raw: str, bot_token: str, *, now: float | None = None) -> int:
-    """The Telegram user ID from a valid initData string; `InvalidInitData` otherwise."""
+def verify(raw: str, bot_token: str, *, now: float | None = None) -> WebAppUser:
+    """The Telegram user from a valid initData string; `InvalidInitData` otherwise."""
     try:
         fields = dict(parse_qsl(raw, keep_blank_values=True, strict_parsing=True))
     except ValueError as exc:
@@ -40,11 +47,13 @@ def verify(raw: str, bot_token: str, *, now: float | None = None) -> int:
         raise InvalidInitData("initData is not signed by this bot")
     try:
         auth_date = int(fields["auth_date"])
-        user_id = json.loads(fields["user"])["id"]
+        user = json.loads(fields["user"])
+        user_id = user["id"]
+        language_code = user.get("language_code")
     except (KeyError, ValueError, TypeError) as exc:
         raise InvalidInitData("initData has no user or auth_date") from exc
     if (time.time() if now is None else now) - auth_date > MAX_AGE_SECONDS:
         raise InvalidInitData("initData has expired; reopen the Mini App")
     if not isinstance(user_id, int):
         raise InvalidInitData("initData user has no numeric id")
-    return user_id
+    return WebAppUser(user_id, language_code if isinstance(language_code, str) else None)
