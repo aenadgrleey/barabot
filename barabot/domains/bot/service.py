@@ -8,12 +8,20 @@ Every private message goes through `_on_message`, which routes it:
                       "Add subscription" deep link) starts /addsub
     /addsub [text]    add a subscription, see `addsub.py`
     /mcp              the connector address and how to add it
+    /lang [en|ru]     switch between English and Russian; without an
+                      argument, buttons for both
     other text        the user's /addsub draft, if they have one
 
 Commands stay available to every user, including a future agent mode:
 the agent would take the text that no command and no draft claims, where
 the hint to send /addsub is now. Button taps with the `addsub:` prefix go
-to the flow. /lang is planned and not registered yet.
+to the flow, `lang:` taps to /lang.
+
+The bot answers in the user's language, see `language.py`. Every message
+carries the user's Telegram language, which the bot follows until /lang.
+The command list has a Russian version for Russian Telegram apps; the
+menu button text cannot depend on the app language, so a user whose
+language changes gets their own menu button and command list.
 
 The menu button points at the Mini App URL that `__main__` passes in.
 """
@@ -25,11 +33,12 @@ import html
 import logging
 import re
 
-from telethon import Button, events
+from telethon import Button, events, utils
 from telethon.tl.functions.bots import SetBotCommandsRequest, SetBotMenuButtonRequest
 from telethon.tl.types import (
     BotCommand,
     BotCommandScopeDefault,
+    BotCommandScopePeer,
     BotMenuButton,
     InlineButtonTypeWebView,
     InputUserEmpty,
@@ -40,36 +49,31 @@ from telethon.tl.types import (
 
 from barabot.api import BarabotApi
 from barabot.core.config import Config
-from barabot.domains.bot import reach
+from barabot.domains.bot import language, reach
 from barabot.domains.bot.addsub import PREFIX, AddSubFlow, Callback, Keyboard
 from barabot.domains.bot.client import TelethonSender
 from barabot.domains.bot.drafter import Drafter
+from barabot.domains.bot.language import LANGS, Lang
+from barabot.domains.bot.texts import EN, LANGUAGE_NAMES, Texts, texts
 
 log = logging.getLogger(__name__)
 
-MENU_BUTTON = "Subscriptions"
-COMMANDS = [
-    BotCommand("addsub", "Add a subscription"),
-    BotCommand("mcp", "Manage subscriptions from your AI assistant"),
-]
-WELCOME = (
-    "Hi! I watch Telegram chats and send you new posts that match your subscriptions.\n\n"
-    "/addsub adds a subscription.\n"
-    "/mcp connects your AI assistant, so you can manage subscriptions by talking to it.\n\n"
-    "The Subscriptions button opens the ones you have."
-)
-HINT = "Send /addsub to add a subscription."
-MCP_TEXT = (
-    "You can manage subscriptions by talking to your AI assistant. In Claude, open Settings &gt; Connectors &gt; "
-    "Add custom connector, paste this link and log in with Telegram:\n<code>{url}</code>"
-)
+LANG_PREFIX = "lang:"  # + a language code
 
 _COMMAND = re.compile(r"^/(\w+)(?:@\w+)?(?:\s+(.*))?$", re.DOTALL)
 
 
-def mcp_text(cfg: Config) -> str:
+def mcp_text(cfg: Config, t: Texts) -> str:
     """The /mcp reply in HTML. The connector link is inline code, which Telegram copies on tap."""
-    return MCP_TEXT.format(url=html.escape(cfg.web.mcp_url))
+    return t.mcp.format(url=html.escape(cfg.web.mcp_url))
+
+
+def commands(t: Texts) -> list[BotCommand]:
+    return [BotCommand(command, description) for command, description in t.commands]
+
+
+def language_keyboard(current: Lang) -> Keyboard:
+    return [[Callback(("✓ " if lang == current else "") + LANGUAGE_NAMES[lang], LANG_PREFIX + lang) for lang in LANGS]]
 
 
 def markup(keyboard: Keyboard | None) -> ReplyInlineMarkup:
@@ -118,7 +122,8 @@ class BotService:
         self.cfg = cfg
         self.client = bot.client
         self._menu_url = menu_url
-        self.addsub = AddSubFlow(cfg.db_path, BarabotApi(cfg.db_path), drafter, TelethonScreen(bot), menu_url)
+        self._screen = TelethonScreen(bot)
+        self.addsub = AddSubFlow(cfg.db_path, BarabotApi(cfg.db_path), drafter, self._screen, menu_url)
 
     async def start(self) -> None:
         token = self.cfg.bot_token_path.read_text(encoding="utf-8").strip()
@@ -127,11 +132,22 @@ class BotService:
         self.client.add_event_handler(
             self._on_button, events.CallbackQuery(data=re.compile(re.escape(PREFIX.encode()) + b".*"))
         )
+        self.client.add_event_handler(
+            self._on_lang_button, events.CallbackQuery(data=re.compile(re.escape(LANG_PREFIX.encode()) + b".*"))
+        )
         # The default menu button for every user opens the Mini App. Set on each start, so it follows PUBLIC_URL.
         await self.client(
-            SetBotMenuButtonRequest(user_id=InputUserEmpty(), button=BotMenuButton(MENU_BUTTON, self._menu_url))
+            SetBotMenuButtonRequest(user_id=InputUserEmpty(), button=BotMenuButton(EN.menu_button, self._menu_url))
         )
-        await self.client(SetBotCommandsRequest(scope=BotCommandScopeDefault(), lang_code="", commands=COMMANDS))
+        for lang in LANGS:
+            # lang_code "" is the fallback for apps in any language other than the ones listed.
+            await self.client(
+                SetBotCommandsRequest(
+                    scope=BotCommandScopeDefault(),
+                    lang_code="" if lang == language.DEFAULT else lang,
+                    commands=commands(texts(lang)),
+                )
+            )
         me = await self.client.get_me()
         log.info("Bot connected as @%s", getattr(me, "username", "?"))
 
@@ -156,15 +172,19 @@ class BotService:
         if user_id is None or not text:
             return
         try:
-            await self.handle(user_id, text)
+            sender = await event.get_sender()
+            await self.handle(user_id, text, getattr(sender, "lang_code", None))
         except Exception:
             log.exception("Could not handle a message from user %d", user_id)
 
-    async def handle(self, user_id: int, text: str) -> None:
+    async def handle(self, user_id: int, text: str, lang_code: str | None = None) -> None:
+        """One private message. `lang_code` is the user's Telegram language, when Telegram sent it."""
+        lang = await self.follow_telegram(user_id, lang_code)
+        t = texts(lang)
         command = _COMMAND.match(text)
         if command is None:
             if not await self.addsub.on_text(user_id, text):
-                await self._send(user_id, HINT)
+                await self._send(user_id, t.hint)
             return
         name, rest = command.group(1).lower(), (command.group(2) or "").strip()
         if name == "start":
@@ -173,13 +193,57 @@ class BotService:
             if rest == "addsub":
                 await self.addsub.start(user_id)
             else:
-                await self._send(user_id, WELCOME)
+                await self._send(user_id, t.welcome)
         elif name == "addsub":
             await self.addsub.start(user_id, rest)
         elif name == "mcp":
-            await self.client.send_message(user_id, mcp_text(self.cfg), parse_mode="html", link_preview=False)
+            await self.client.send_message(user_id, mcp_text(self.cfg, t), parse_mode="html", link_preview=False)
+        elif name == "lang":
+            chosen = language.parse(rest)
+            if chosen is None:
+                await self._screen.send(user_id, t.lang_ask, language_keyboard(lang))
+            else:
+                await self.choose_language(user_id, chosen)
+                await self._send(user_id, texts(chosen).lang_set)
         else:
-            await self._send(user_id, WELCOME)
+            await self._send(user_id, t.welcome)
+
+    async def on_lang_button(self, user_id: int, message_id: int, data: str) -> None:
+        """A tap on a /lang button: switch, then turn the buttons into the answer."""
+        chosen = language.parse(data.removeprefix(LANG_PREFIX))
+        if chosen is None:
+            await self._screen.clear_keyboard(user_id, message_id)
+            return
+        await self.choose_language(user_id, chosen)
+        await self._screen.edit(user_id, message_id, texts(chosen).lang_set)
+
+    async def follow_telegram(self, user_id: int, lang_code: str | None) -> Lang:
+        """The user's language, after following their Telegram app unless they chose one."""
+        lang, changed = await asyncio.to_thread(language.seen, self.cfg.db_path, user_id, lang_code)
+        if changed:
+            await self._localize_menu(user_id, lang)
+        return lang
+
+    async def choose_language(self, user_id: int, lang: Lang) -> None:
+        """/lang or the Mini App's language menu."""
+        await asyncio.to_thread(language.choose, self.cfg.db_path, user_id, lang)
+        await self._localize_menu(user_id, lang)
+
+    async def _localize_menu(self, user_id: int, lang: Lang) -> None:
+        """The user's own menu button and command list, in their language. Only a missing menu if it fails."""
+        t = texts(lang)
+        try:
+            peer = await self.client.get_input_entity(user_id)
+            await self.client(
+                SetBotMenuButtonRequest(
+                    user_id=utils.get_input_user(peer), button=BotMenuButton(t.menu_button, self._menu_url)
+                )
+            )
+            await self.client(
+                SetBotCommandsRequest(scope=BotCommandScopePeer(peer), lang_code="", commands=commands(t))
+            )
+        except Exception as exc:
+            log.warning("Could not set the %s menu for user %d: %s", lang, user_id, exc)
 
     async def _on_button(self, event: events.CallbackQuery.Event) -> None:
         if event.sender_id is None or event.message_id is None:
@@ -189,7 +253,23 @@ class BotService:
             await event.answer(notice or None)
         except Exception:
             log.exception("Could not handle a button from user %s", event.sender_id)
-            await event.answer("Something went wrong. Please try again.")
+            await event.answer(await self._error_text(event.sender_id))
+
+    async def _on_lang_button(self, event: events.CallbackQuery.Event) -> None:
+        if event.sender_id is None or event.message_id is None:
+            return
+        try:
+            await self.on_lang_button(event.sender_id, event.message_id, event.data.decode())
+            await event.answer()
+        except Exception:
+            log.exception("Could not switch the language for user %s", event.sender_id)
+            await event.answer(await self._error_text(event.sender_id))
+
+    async def _error_text(self, user_id: int) -> str:
+        try:
+            return texts(await asyncio.to_thread(language.get, self.cfg.db_path, user_id)).error
+        except Exception:
+            return EN.error
 
     async def _send(self, user_id: int, text: str) -> None:
         await self.client.send_message(user_id, text, parse_mode=None, link_preview=False)

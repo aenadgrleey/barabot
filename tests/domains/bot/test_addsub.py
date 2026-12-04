@@ -6,26 +6,25 @@ from types import SimpleNamespace
 
 import httpx2
 import pytest
+from telethon.tl.functions.bots import SetBotMenuButtonRequest
+from telethon.tl.types import InputPeerUser
 
 from barabot.api import BarabotApi
 from barabot.core.config import WebConfig
 from barabot.core.db import connect, migrate
-from barabot.domains.bot import drafts, reach, subscriptions
+from barabot.domains.bot import drafts, language, reach, subscriptions
 from barabot.domains.bot.addsub import (
     CANCEL,
     CHAT,
     CONFIRM,
-    NO_CHATS,
     SAVE,
-    STALE,
-    TOO_LONG_MESSAGE,
-    TOO_LONG_RESULT,
     AddSubFlow,
     Callback,
     WebApp,
     extract_chats,
 )
 from barabot.domains.bot.drafter import (
+    MAX_MESSAGE,
     MAX_QUERY,
     SCHEMA,
     Completion,
@@ -39,7 +38,8 @@ from barabot.domains.bot.drafter import (
 )
 from barabot.domains.bot.drafter.openrouter import MODEL, OpenRouterModel, messages
 from barabot.domains.bot.drafts import Draft, Turn
-from barabot.domains.bot.service import HINT, WELCOME, BotService
+from barabot.domains.bot.service import LANG_PREFIX, BotService
+from barabot.domains.bot.texts import EN, RU
 from barabot.domains.budget import JEV, Budget, BudgetExhausted
 
 USER = 42
@@ -365,7 +365,7 @@ def test_the_whole_flow_saves_a_subscription(db):
     assert [b.data for b in keyboard[0]] == [CONFIRM, CANCEL]
     assert tap(flow, screen, CONFIRM) is None
     assert "Which chats" in screen.last()[0]
-    assert tap(flow, screen, SAVE) == NO_CHATS
+    assert tap(flow, screen, SAVE) == EN.no_chats
     run(flow.on_text(USER, "@flats_prague and https://t.me/+Inv1te, also @no"))
     text, _ = screen.last()
     assert text.startswith("I couldn't read @no.")
@@ -390,7 +390,7 @@ def test_a_message_after_a_proposal_refines_it_and_only_the_newest_buttons_work(
     assert drafter.calls[1] == (FLAT, (), "cheaper, up to 15 000")
     assert "15 000" in screen.last()[0]
     assert screen.with_buttons() == [screen.sent[-1]]
-    assert tap(flow, screen, CONFIRM, first) == STALE
+    assert tap(flow, screen, CONFIRM, first) == EN.stale
     assert drafts.get(db, USER).query == cheaper.query  # pyright: ignore[reportOptionalMemberAccess]
 
 
@@ -398,10 +398,10 @@ def test_long_input_and_long_output_do_not_change_the_draft(db):
     flow, screen, drafter = make_flow(db, Proposal("a" * 200, None, "q"))
     run(flow.start(USER))
     run(flow.on_text(USER, "x" * 501))
-    assert screen.last()[0] == TOO_LONG_MESSAGE
+    assert screen.last()[0] == EN.too_long_message.format(max=MAX_MESSAGE)
     assert drafter.calls == []
     run(flow.on_text(USER, "bike"))
-    assert screen.last()[0] == TOO_LONG_RESULT
+    assert screen.last()[0] == EN.too_long_result
     assert drafts.get(db, USER).stage == "describe"  # pyright: ignore[reportOptionalMemberAccess]
 
 
@@ -441,7 +441,7 @@ def test_someone_elses_chat_id_is_refused(db):
     flow, screen, _ = make_flow(db, FLAT)
     run(flow.start(USER, "flat"))
     tap(flow, screen, CONFIRM)
-    assert tap(flow, screen, f"{CHAT}1") == STALE
+    assert tap(flow, screen, f"{CHAT}1") == EN.stale
     assert drafts.get(db, USER).chats == ()  # pyright: ignore[reportOptionalMemberAccess]
 
 
@@ -451,7 +451,7 @@ def test_cancel_and_a_new_addsub_drop_the_draft(db):
     first = screen.sent[-1]
     run(flow.start(USER))
     assert screen.with_buttons() == [screen.sent[-1]]
-    assert tap(flow, screen, CANCEL, first) == STALE
+    assert tap(flow, screen, CANCEL, first) == EN.stale
     tap(flow, screen, CANCEL)
     assert drafts.get(db, USER) is None
     assert not run(flow.on_text(USER, "flat"))
@@ -483,25 +483,138 @@ def test_start_welcomes_and_clears_the_unreachable_mark(db):
     reach.mark_unreachable(db, USER, "UserIsBlockedError")
     service, client = make_service(db)
     run(service.handle(USER, "/start"))
-    assert client.sent == [WELCOME]
+    assert client.sent == [EN.welcome]
     assert reach.unreachable_reason(db, USER) is None
 
 
 def test_commands_and_text_are_routed(db):
     service, client = make_service(db, FLAT)
     run(service.handle(USER, "a flat please"))
-    assert client.sent[-1] == HINT
+    assert client.sent[-1] == EN.hint
     run(service.handle(USER, "/mcp"))
     assert "<code>https://barabot.example/mcp</code>" in client.sent[-1]
     run(service.handle(USER, "/start addsub"))
     assert client.sent[-1].startswith("What should I look for?")
     run(service.handle(USER, "a flat please"))
     assert "Posts from" in client.sent[-1]
-    run(service.handle(USER, "/lang"))
-    assert client.sent[-1] == WELCOME
+    run(service.handle(USER, "/whatever"))
+    assert client.sent[-1] == EN.welcome
 
 
 def test_addsub_with_text_starts_with_that_description(db):
     service, _ = make_service(db, FLAT)
     run(service.handle(USER, "/addsub@barabot_bot flat in Prague"))
     assert service.addsub._drafter.calls == [(None, (), "flat in Prague")]  # pyright: ignore[reportAttributeAccessIssue]
+
+
+# --- the bot's language ---------------------------------------------------
+
+
+class MenuClient(FakeClient):
+    """Also records the menu requests and the buttons of sent messages."""
+
+    def __init__(self):
+        super().__init__()
+        self.requests = []
+        self.buttons = []
+        self.edits = []
+
+    async def send_message(self, user_id, text, **kwargs):
+        self.buttons.append(kwargs.get("buttons"))
+        return await super().send_message(user_id, text, **kwargs)
+
+    async def edit_message(self, user_id, message_id, text=None, **kwargs):
+        self.edits.append((message_id, text))
+
+    async def get_input_entity(self, user_id):
+        return InputPeerUser(user_id, 1)
+
+    async def __call__(self, request):
+        self.requests.append(request)
+
+
+def make_lang_service(db):
+    service, _ = make_service(db)
+    client = MenuClient()
+    service.client = client
+    service._screen._client = client  # pyright: ignore[reportAttributeAccessIssue]
+    service.addsub._screen._client = client  # pyright: ignore[reportAttributeAccessIssue]
+    return service, client
+
+
+def menu_text(client):
+    return [r.button.text for r in client.requests if isinstance(r, SetBotMenuButtonRequest)]
+
+
+def test_telegram_language_code_picks_the_language():
+    assert language.from_telegram("ru") == "ru"
+    assert language.from_telegram("RU-ru") == "ru"
+    assert language.from_telegram("en") == "en"
+    assert language.from_telegram("uk") == "en"
+    assert language.from_telegram(None) == "en"
+
+
+def test_language_follows_telegram_until_chosen(db):
+    assert language.get(db, USER) == "en"
+    assert language.seen(db, USER, "ru") == ("ru", True)
+    assert language.seen(db, USER, "ru") == ("ru", False)
+    assert language.seen(db, USER, None) == ("ru", False)
+    assert language.seen(db, USER, "en") == ("en", True)
+    language.choose(db, USER, "ru")
+    assert language.seen(db, USER, "en") == ("ru", False)
+    assert language.get(db, USER) == "ru"
+
+
+def test_a_russian_telegram_app_gets_russian_and_a_russian_menu(db):
+    service, client = make_lang_service(db)
+    run(service.handle(USER, "/start", "ru"))
+    assert client.sent == [RU.welcome]
+    assert menu_text(client) == [RU.menu_button]
+    run(service.handle(USER, "/start", "ru"))
+    assert menu_text(client) == [RU.menu_button]  # set once, not on every message
+
+
+def test_an_english_telegram_app_keeps_the_default_menu(db):
+    service, client = make_lang_service(db)
+    run(service.handle(USER, "/start", "en"))
+    assert client.sent == [EN.welcome]
+    assert client.requests == []
+
+
+def test_lang_with_an_argument_switches_and_sticks(db):
+    service, client = make_lang_service(db)
+    run(service.handle(USER, "/lang ru", "en"))
+    assert client.sent[-1] == RU.lang_set
+    assert menu_text(client) == [RU.menu_button]
+    run(service.handle(USER, "flat", "en"))
+    assert client.sent[-1] == RU.hint
+    run(service.handle(USER, "/addsub", "en"))
+    assert client.sent[-1] == RU.ask
+
+
+def test_lang_without_an_argument_offers_buttons(db):
+    service, client = make_lang_service(db)
+    run(service.handle(USER, "/lang", "en"))
+    assert client.sent[-1] == EN.lang_ask
+    [row] = client.buttons[-1].rows
+    english, russian = row.buttons
+    assert english.text == "✓ English" and russian.text == "Русский"
+    assert russian.type.data == (LANG_PREFIX + "ru").encode()
+
+    run(service.on_lang_button(USER, 1, LANG_PREFIX + "ru"))
+    assert client.edits[-1] == (1, RU.lang_set)
+    assert language.get(db, USER) == "ru"
+    assert menu_text(client) == [RU.menu_button]
+
+
+def test_addsub_speaks_the_users_language(db):
+    language.choose(db, USER, "ru")
+    flow, screen, _ = make_flow(db, FLAT)
+    run(flow.start(USER))
+    text, keyboard = screen.last()
+    assert text == RU.ask
+    assert keyboard[0][0].text == RU.cancel
+    run(flow.on_text(USER, "flat"))
+    text, keyboard = screen.last()
+    assert "Автор: сдаёт квартиру" in text and "Кроме авторов: ищет квартиру" in text
+    assert [b.text for b in keyboard[0]] == [RU.confirm, RU.cancel]

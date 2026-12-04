@@ -172,17 +172,21 @@ def _build_services(
     # so it comes first and stops last.
     tg_client = make_client(cfg)
     chat_photos = cfg.media_dir / "chat-photos"  # the joiner writes them, the Mini App serves them
+    # The Mini App's language menu switches the bot's language too.
+    bot_service = BotService(cfg, bot, menu_url=miniapp.page_url(cfg.web.public_url), drafter=drafter)
     services: list[Service] = [
         ScraperService(cfg, tg_client, MessageIngest(cfg.db_path, processor.schedule), photos),
         JoinerService(cfg.db_path, tg_client, chat_photos),
-        BotService(cfg, bot, menu_url=miniapp.page_url(cfg.web.public_url), drafter=drafter),
+        bot_service,
         # Each domain builds its own app; the web server only puts them under one URL.
         WebService(
             cfg.web,
             [
                 (
                     miniapp.PATH,
-                    miniapp.build_app(BarabotApi(cfg.db_path), cfg.db_path, chat_photos, _bot_token(cfg), bot.link),
+                    miniapp.build_app(
+                        BarabotApi(cfg.db_path), cfg.db_path, chat_photos, _bot_token(cfg), bot.link, bot_service
+                    ),
                 ),
                 ("", build_connector(cfg, cfg.db_path, bot)),  # the root: OAuth metadata lives in /.well-known
             ],

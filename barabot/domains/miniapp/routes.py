@@ -9,6 +9,11 @@ about. Inside the app:
     /api/subscriptions/ID  DELETE removes one of the user's subscriptions; same header
     /api/photos/NAME     a chat photo the joiner downloaded; same header, and only
                          photos of chats in the user's own subscriptions
+    /api/language        POST {"language": "en" | "ru"}; same header
+
+The page speaks the user's bot language, see `bot/language.py`, and its
+language menu changes it for the bot and the page at once. `BotLanguage`
+is the bot's side of that: it also redoes the user's bot menu.
 
 The page sends Telegram's initData with every request; `init_data.verify`
 turns it into the user ID, so there are no sessions or tokens to store.
@@ -22,7 +27,7 @@ import asyncio
 import re
 from collections.abc import Awaitable, Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 
 from starlette.applications import Starlette
 from starlette.requests import Request
@@ -31,7 +36,8 @@ from starlette.routing import Route
 
 from barabot.api import BarabotApi, SubscriptionNotFound, SubscriptionRow
 from barabot.core.db import connect
-from barabot.domains.bot import reach
+from barabot.domains.bot import language, reach
+from barabot.domains.bot.language import Lang
 from barabot.domains.miniapp import init_data
 
 PATH = "/app"
@@ -40,6 +46,14 @@ PATH = "/app"
 def page_url(public_url: str) -> str:
     """Where the bot's menu button points. The slash matters: the page fetches api/... relative to it."""
     return public_url + PATH + "/"
+
+
+class BotLanguage(Protocol):
+    async def follow_telegram(self, user_id: int, lang_code: str | None) -> Lang:
+        """Follow the user's Telegram language unless they chose one; returns their language."""
+        ...
+
+    async def choose_language(self, user_id: int, lang: Lang) -> None: ...
 
 
 _PAGE = (Path(__file__).parent / "page.html").read_text(encoding="utf-8")
@@ -66,7 +80,7 @@ def _view(row: SubscriptionRow) -> dict[str, Any]:
     }
 
 
-def _user_id(request: Request, bot_token: str) -> int:
+def _user(request: Request, bot_token: str) -> init_data.WebAppUser:
     scheme, _, raw = request.headers.get("authorization", "").partition(" ")
     if scheme.lower() != "tma" or not raw:
         raise init_data.InvalidInitData("open this page from the bot in Telegram")
@@ -93,28 +107,46 @@ def build_app(
     photos_dir: Path,
     bot_token: str,
     bot_link: Callable[[], Awaitable[str]],
+    bot_language: BotLanguage,
 ) -> Starlette:
     async def page(request: Request) -> Response:
         return HTMLResponse(_PAGE, headers={"Cache-Control": "no-cache"})
 
     async def subscriptions(request: Request) -> Response:
         try:
-            user_id = _user_id(request, bot_token)
+            user = _user(request, bot_token)
         except init_data.InvalidInitData as exc:
             return JSONResponse({"error": str(exc)}, status_code=401)
-        rows = await api.list_subscriptions(user_id)
-        blocked = await asyncio.to_thread(reach.unreachable_reason, db_path, user_id) is not None
+        lang = await bot_language.follow_telegram(user.id, user.language_code)
+        rows = await api.list_subscriptions(user.id)
+        blocked = await asyncio.to_thread(reach.unreachable_reason, db_path, user.id) is not None
         return JSONResponse(
             {
                 "subscriptions": [_view(row) for row in rows],
                 "notifications_blocked": blocked,
                 "bot_link": await bot_link(),
+                "language": lang,
             }
         )
 
+    async def set_language(request: Request) -> Response:
+        try:
+            user = _user(request, bot_token)
+        except init_data.InvalidInitData as exc:
+            return JSONResponse({"error": str(exc)}, status_code=401)
+        try:
+            body = await request.json()
+        except ValueError:
+            body = None
+        lang = language.parse(body.get("language", "")) if isinstance(body, dict) else None
+        if lang is None:
+            return JSONResponse({"error": "language must be one of " + ", ".join(language.LANGS)}, status_code=400)
+        await bot_language.choose_language(user.id, lang)
+        return JSONResponse({"language": lang})
+
     async def remove(request: Request) -> Response:
         try:
-            user_id = _user_id(request, bot_token)
+            user_id = _user(request, bot_token).id
         except init_data.InvalidInitData as exc:
             return JSONResponse({"error": str(exc)}, status_code=401)
         try:
@@ -125,7 +157,7 @@ def build_app(
 
     async def photo(request: Request) -> Response:
         try:
-            user_id = _user_id(request, bot_token)
+            user_id = _user(request, bot_token).id
         except init_data.InvalidInitData as exc:
             return JSONResponse({"error": str(exc)}, status_code=401)
         name = request.path_params["name"]
@@ -143,5 +175,6 @@ def build_app(
             Route("/api/subscriptions", subscriptions),
             Route("/api/subscriptions/{id:int}", remove, methods=["DELETE"]),
             Route("/api/photos/{name}", photo),
+            Route("/api/language", set_language, methods=["POST"]),
         ]
     )
