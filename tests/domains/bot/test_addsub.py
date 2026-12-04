@@ -375,12 +375,15 @@ def test_the_whole_flow_saves_a_subscription(db):
     assert "Posts from: сдаёт квартиру" in text and "Not from: ищет квартиру" in text
     assert [b.data for b in keyboard[0]] == [CONFIRM, CANCEL]
     assert tap(flow, screen, CONFIRM) is None
-    assert "Which chats" in screen.last()[0]
+    text, keyboard = screen.last()
+    assert "Which chats" in text
+    assert keyboard == [[Callback(EN.cancel, CANCEL)]]  # no Save without a chat
     assert tap(flow, screen, SAVE) == EN.no_chats
     run(flow.on_text(USER, "@flats_prague and https://t.me/+Inv1te, also @no"))
-    text, _ = screen.last()
+    text, keyboard = screen.last()
     assert text.startswith("I couldn't read @no.")
     assert "Chats: @flats_prague, https://t.me/+Inv1te" in text
+    assert keyboard[-1] == [Callback(EN.save, SAVE), Callback(EN.cancel, CANCEL)]
     assert tap(flow, screen, SAVE) is None
     [row] = subscriptions.list_all(db, user_id=USER)
     assert (row.author, row.author_not, row.query) == (FLAT.author, FLAT.author_not, FLAT.query)
@@ -546,6 +549,7 @@ def test_editsub_cancel_keeps_the_subscription_and_another_users_subscription_is
     run(flow.start_edit(USER, sub))
     tap(flow, screen, CONFIRM)
     tap(flow, screen, screen.last()[1][0][0].data)  # the only chat goes
+    assert screen.last()[1][-1] == [Callback(EN.cancel, CANCEL)]  # and Save with it
     assert tap(flow, screen, SAVE) == EN.no_chats
     tap(flow, screen, CANCEL)
     assert screen.last()[0] == EN.edit_cancelled.format(id=sub)

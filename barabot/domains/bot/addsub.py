@@ -10,7 +10,8 @@ The flow, one draft per user (see `drafts.py`):
    text, several per message, or taps chats from earlier subscriptions.
    Links are found by regex and checked by `parse_chat`; whatever looks
    like a chat but does not parse is reported back. Every picked chat is
-   a button too, and tapping it takes the chat out.
+   a button too, and tapping it takes the chat out. Save appears once a
+   chat is picked and goes away with the last one.
 4. Save stores the subscription through `BarabotApi`, like every other
    interface, and offers the Mini App.
 
@@ -137,7 +138,8 @@ def chats_screen(
     buttons = [("✓ " + labels.get(chat, chat), chat) for chat in draft.chats]
     buttons += [(chat.label, str(chat.ref)) for chat in recent if str(chat.ref) not in picked]
     rows: list[list[Callback | WebApp]] = [[Callback(label, CHAT + chat_key(chat))] for label, chat in buttons]
-    rows.append([Callback(t.save, SAVE), Callback(t.cancel, CANCEL)])
+    # Save shows only with a chat picked: a subscription without chats reads nothing.
+    rows.append([Callback(t.save, SAVE), Callback(t.cancel, CANCEL)] if draft.chats else [Callback(t.cancel, CANCEL)])
     return text, rows
 
 
