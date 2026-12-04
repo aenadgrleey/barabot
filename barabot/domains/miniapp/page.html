@@ -152,6 +152,13 @@
   a.row.chat { color: inherit; text-decoration: none; cursor: pointer; }
   a.row.chat:active { background: color-mix(in srgb, var(--text) 8%, transparent); }
 
+  /* Remove, at the foot of each subscription */
+  .remove { width: 100%; border: 0; margin: 0; background: none; text-align: left; cursor: pointer;
+            color: var(--danger); font: inherit; font-size: var(--body-size); }
+  .remove:active { background: color-mix(in srgb, var(--text) 8%, transparent); }
+  .remove:disabled { opacity: 0.5; cursor: default; }
+  .section.removing { opacity: 0; transform: scale(0.98); transition: opacity 0.2s, transform 0.2s; }
+
   /* Language: the value sits on the right; a transparent native select over the row opens the picker. */
   .row.picker { cursor: pointer; }
   .row.picker:active { background: color-mix(in srgb, var(--text) 8%, transparent); }
@@ -209,6 +216,9 @@ const STRINGS = {
     heroText: "Barabot reads these chats and sends you the listings that match.",
     footer: "Matching listings arrive in your chat with the bot.",
     add: "Add subscription",
+    remove: "Remove subscription",
+    removeAsk: "Remove “{query}”? The bot stops sending listings for it.",
+    removeFailed: "Could not remove the subscription. Try again later.",
     language: "Language",
     languageFooter: "The bot and this app both use it.",
     languageFailed: "Couldn't change the language. Try again.",
@@ -238,6 +248,9 @@ const STRINGS = {
     heroText: "Barabot читает эти чаты и присылает подходящие объявления.",
     footer: "Подходящие объявления приходят в чат с ботом.",
     add: "Добавить подписку",
+    remove: "Удалить подписку",
+    removeAsk: "Удалить «{query}»? Бот перестанет присылать по ней объявления.",
+    removeFailed: "Не удалось удалить подписку. Попробуйте позже.",
     language: "Язык",
     languageFooter: "На нём говорят бот и это приложение.",
     languageFailed: "Не удалось сменить язык. Попробуйте ещё раз.",
@@ -288,6 +301,8 @@ const ICONS = {
 const VIEWBOXES = { chevron: "0 0 8.7 14", updown: "0 0 10 16" };
 
 let tg = null;
+// The last data from the server; a removal updates it in place and renders again.
+let current = null;
 
 function el(tag, attrs, ...children) {
   const node = document.createElement(tag);
@@ -313,6 +328,7 @@ function haptic(kind) {
     const h = tg && tg.HapticFeedback;
     if (!h) return;
     if (kind === "select") h.selectionChanged();
+    else if (kind === "success" || kind === "error" || kind === "warning") h.notificationOccurred(kind);
     else h.impactOccurred(kind || "light");
   } catch (e) { /* older clients have no haptics */ }
 }
@@ -431,7 +447,58 @@ function subscription(sub) {
     section.append(chatRow(folder, false, children.length));
     for (const chat of children) section.append(chatRow(chat, true));
   }
+  section.append(removeButton(sub, section));
   return section;
+}
+
+function removeButton(sub, section) {
+  const button = el("button", { type: "button", className: "row remove", textContent: t().remove });
+  button.addEventListener("click", () => removeSubscription(sub, section, button));
+  return button;
+}
+
+function supports(version) {
+  return tg && (!tg.isVersionAtLeast || tg.isVersionAtLeast(version));
+}
+
+// Telegram's own dialogs where the client has them, the browser's otherwise.
+function ask(text) {
+  return new Promise((resolve) => {
+    if (supports("6.2")) tg.showConfirm(text, (ok) => resolve(Boolean(ok)));
+    else resolve(window.confirm(text));
+  });
+}
+
+function tell(text) {
+  if (supports("6.2")) tg.showAlert(text);
+  else window.alert(text);
+}
+
+async function removeSubscription(sub, section, button) {
+  haptic("warning");
+  if (!(await ask(t().removeAsk.replace("{query}", sub.query)))) return;
+  button.disabled = true;
+  let response;
+  try {
+    response = await fetch("api/subscriptions/" + sub.id,
+      { method: "DELETE", headers: { Authorization: "tma " + tg.initData } });
+  } catch (e) {
+    button.disabled = false;
+    haptic("error");
+    return tell(t().unreachable);
+  }
+  // 404 means it is already gone, which is what the user asked for.
+  if (!response.ok && response.status !== 404) {
+    const data = await response.json().catch(() => ({}));
+    button.disabled = false;
+    haptic("error");
+    return tell(data.error || t().removeFailed);
+  }
+  haptic("success");
+  section.classList.add("removing");
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  current.subscriptions = current.subscriptions.filter((other) => other.id !== sub.id);
+  render(current);
 }
 
 function hero(iconName, title, text, quiet) {
@@ -475,25 +542,23 @@ function languagePicker(onChange) {
   for (const [code, name] of LANGUAGES) select.append(el("option", { value: code, textContent: name }));
   select.value = lang;
   select.addEventListener("change", () => onChange(select.value));
-  const current = LANGUAGES.find(([code]) => code === lang)[1];
+  const name = LANGUAGES.find(([code]) => code === lang)[1];
   return [
     el("div", { className: "section" },
       el("label", { className: "row picker" },
         el("div", { className: "row-main" }, t().language),
-        el("div", { className: "picker-value" }, current, icon("updown")),
+        el("div", { className: "picker-value" }, name, icon("updown")),
         select)),
     el("div", { className: "section-footer" }, t().languageFooter),
   ];
 }
-
-let data = null;
 
 async function changeLanguage(value) {
   if (value === lang) return;
   haptic("select");
   const before = lang;
   setLang(value);
-  render();
+  render(current);
   try {
     const response = await fetch("api/language", {
       method: "POST",
@@ -503,12 +568,18 @@ async function changeLanguage(value) {
     if (!response.ok) throw new Error(response.status);
   } catch (e) {
     setLang(before);
-    render();
-    if (tg.showAlert) tg.showAlert(t().languageFailed);
+    render(current);
+    haptic("error");
+    tell(t().languageFailed);
   }
 }
 
-function render() {
+let uncollapse = null;
+
+function render(data) {
+  current = data;
+  if (uncollapse) uncollapse();
+  uncollapse = null;
   const root = document.getElementById("root");
   root.replaceChildren();
   const subs = data.subscriptions;
@@ -516,11 +587,11 @@ function render() {
   addButton(data.bot_link);
   // The warning goes above the list: nothing there works until the bot can write.
   if (subs.length === 0) {
-    collapse(null);
     if (blocked) root.append(blockedAlert(data.bot_link));
     const empty = hero("inbox", t().emptyTitle, t().emptyText);
     root.append(blocked ? empty : el("div", { className: "centered" }, empty));
     root.append(...languagePicker(changeLanguage));
+    window.scrollTo(0, 0);
     return;
   }
   const top = hero("bell", count(subs.length, t().subscriptions), t().heroText);
@@ -529,20 +600,15 @@ function render() {
   for (const sub of subs) root.append(subscription(sub));
   root.append(el("div", { className: "section-footer" }, t().footer));
   root.append(...languagePicker(changeLanguage));
-  collapse(top);
+  uncollapse = collapse(top);
 }
 
 // Like a Telegram profile: the icon shrinks and fades as it scrolls away, the title rises with the page,
 // sticks in the top bar and shrinks to a bar title on the way. The title's position is left to
 // position: sticky, because a scroll handler runs a frame behind the scroll and makes it jitter.
 // The handler only sets scale and opacity from positions measured once per layout.
-let uncollapse = null;
-
+// Returns a function that takes the listeners and the bar away before the page renders again.
 function collapse(heroNode) {
-  // A re-render (a new language) replaces the hero, so the old bar and listeners go.
-  if (uncollapse) uncollapse();
-  uncollapse = null;
-  if (!heroNode) return;
   heroNode.classList.add("collapsing");
   const heroIcon = heroNode.querySelector(".hero-icon");
   const title = heroNode.querySelector("h1");
@@ -584,28 +650,29 @@ function collapse(heroNode) {
   }
 
   let queued = false;
-  const listeners = new AbortController();
-  window.addEventListener("scroll", () => {
+  const onScroll = () => {
     if (queued) return;
     queued = true;
-    requestAnimationFrame(() => { queued = false; update(); });
-  }, { passive: true, signal: listeners.signal });
-  window.addEventListener("resize", measure, { signal: listeners.signal });
+    requestAnimationFrame(() => { queued = false; if (m) update(); });
+  };
   const onViewport = (event) => { if (!event || event.isStateStable) measure(); };
+  window.addEventListener("scroll", onScroll, { passive: true });
+  window.addEventListener("resize", measure);
   if (tg) tg.onEvent("viewportChanged", onViewport);
   title.addEventListener("click", () => {
     if (window.scrollY > 0) window.scrollTo({ top: 0, behavior: "smooth" });
   });
-  uncollapse = () => {
-    listeners.abort();
+  measure();
+  return () => {
+    window.removeEventListener("scroll", onScroll);
+    window.removeEventListener("resize", measure);
     if (tg) tg.offEvent("viewportChanged", onViewport);
     bar.remove();
+    m = null;
   };
-  measure();
 }
 
 function fail(message) {
-  collapse(null);
   document.getElementById("root").replaceChildren(
     el("div", { className: "state" }, hero("bell", "Barabot", message, true)));
 }
@@ -656,9 +723,8 @@ async function load() {
     const response = await fetch("api/subscriptions", { headers: { Authorization: "tma " + tg.initData } });
     const body = await response.json();
     if (!response.ok) return fail(body.error || t().failed);
-    data = body;
-    setLang(data.language);
-    render();
+    setLang(body.language);
+    render(body);
   } catch (e) {
     fail(t().unreachable);
   }

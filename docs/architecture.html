@@ -231,7 +231,7 @@
   <tr><th>Interface</th><th>How the user works</th><th>Status</th></tr>
   <tr><td>Command mode</td><td>Explicit bot commands. <code>/addsub</code> drafts a search from the user's own words with a configurable model, on OpenRouter by default, shows it for confirmation, then takes chats as text or as buttons for chats of earlier searches. <code>/mcp</code> gives the connector address. <code>/lang</code> switches the bot between English and Russian; until then it follows the language of the user's Telegram app. Listing, editing and deleting are still to come.</td><td><code>/addsub</code>, <code>/mcp</code> and <code>/lang</code> in <code>barabot/domains/bot</code>; <code>config/drafter.env</code> is required</td></tr>
   <tr><td>Agent mode</td><td>Free text to the bot. An LLM agent turns it into calls to the same subscription functions, exposed as tools.</td><td>Experiment, enabled for part of the users</td></tr>
-  <tr><td>Mini App</td><td>Telegram Mini App opened from the bot's menu button. Shows the user's searches; "Add subscription" opens the chat with the bot and starts <code>/addsub</code>. Its language menu switches the page and the bot together</td><td>Read-only list in <code>barabot/domains/miniapp</code></td></tr>
+  <tr><td>Mini App</td><td>Telegram Mini App opened from the bot's menu button. Shows the user's searches and removes them; "Add subscription" opens the chat with the bot and starts <code>/addsub</code>. Its language menu switches the page and the bot together</td><td>List with removal in <code>barabot/domains/miniapp</code></td></tr>
   <tr><td>MCP connector</td><td>The user's own agent (Claude or another MCP client) calls the subscription functions as MCP tools. Login with Telegram's OpenID Connect; barabot is the OAuth server for the client.</td><td>Prototype in <code>barabot/domains/mcp</code>; <code>config/web.env</code> and <code>config/mcp.env</code> are required</td></tr>
 </table>
 <p><strong>Chat routing</strong></p>
@@ -242,6 +242,7 @@
 <ul>
   <li><code>GET /app/</code> serves the page, a single HTML file with no build step.</li>
   <li><code>GET /app/api/subscriptions</code> returns the current user's searches and whether the bot can message them. The page sends <code>Authorization: tma &lt;initData&gt;</code>.</li>
+  <li><code>DELETE /app/api/subscriptions/&lt;id&gt;</code> removes one of the user's subscriptions through <code>BarabotApi.remove_subscription</code>, after the page asks the user to confirm. Someone else's ID gets 404.</li>
   <li>The page speaks the user's bot language from <code>bot_language</code>, with English and Russian strings in the page itself. Its language menu posts to <code>/app/api/language</code>, which goes through <code>BotService.choose_language</code>, so the bot's replies and menu switch too. Opening the page also follows the Telegram app's language, like a message to the bot does, until the user picks one.</li>
   <li>Adding and changing searches stays in the chat. The page's own "Add subscription" button floats over the list, opens the bot chat with <code>?start=addsub</code>, which starts <code>/addsub</code>, and closes the Mini App.</li>
 </ul>
