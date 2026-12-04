@@ -43,19 +43,15 @@ from starlette.responses import HTMLResponse, RedirectResponse, Response
 
 from barabot.api import UNSET, ApiError, BarabotApi, SubscriptionRow
 from barabot.core.config import Config
-from barabot.domains.bot import reach
+from barabot.domains.bot import language, reach
 from barabot.domains.bot.notifier import BotSender
+from barabot.domains.bot.texts import texts
 from barabot.domains.mcp.oauth import BarabotOAuthProvider, LoginNotFound
 from barabot.domains.mcp.telegram_login import TelegramLogin
 
 log = logging.getLogger(__name__)
 
 CALLBACK_PATH = "/telegram/callback"
-
-WELCOME = (
-    "Barabot is connected to your assistant. Ask it to set up a subscription; "
-    "matching listings will arrive in this chat."
-)
 
 BOT_BLOCKED = (
     "VERY IMPORTANT: barabot cannot message this user in Telegram (they blocked the bot or never "
@@ -281,7 +277,8 @@ def build_app(db_path: Path, login: TelegramLogin, bot: ConnectorBot, public_url
     """The connector's app: OAuth endpoints, the Telegram callback and /mcp."""
 
     async def greet(user_id: int) -> None:
-        await bot.send(user_id, WELCOME)
+        lang = await asyncio.to_thread(language.get, db_path, user_id)
+        await bot.send(user_id, texts(lang).connected)
         await asyncio.to_thread(reach.mark_reachable, db_path, user_id)
 
     async def bot_blocked(user_id: int) -> str | None:

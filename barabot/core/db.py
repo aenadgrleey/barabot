@@ -6,7 +6,8 @@ the scraper bumps and whose content and `version` processing writes,
 `subscriptions` with their `chats` written by the bot, and `matches`, the
 decision processing makes for every listing version and subscription,
 and `deliveries`, what the bot has shown each user. `drafts` holds the
-subscription a user is adding in the bot. `jev_usage` logs every
+subscription a user is adding in the bot, `bot_language` the language
+the bot writes to them in. `jev_usage` logs every
 decision-model request, Jev or SubQ, `draft_usage` every request that
 drafts a subscription, and `spend` charges both to users. The `oauth_*` tables
 belong to the MCP connector. A `chats` row named by a folder link becomes
@@ -166,6 +167,16 @@ CREATE TABLE IF NOT EXISTS bot_unreachable (
     user_id INTEGER PRIMARY KEY,
     reason  TEXT NOT NULL,  -- the Telegram error
     since   TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+-- The language the bot writes to a user in, see barabot/domains/bot/language.py.
+--   lang    'en' or 'ru'
+--   chosen  1 once the user picked it with /lang; 0 while it follows their Telegram app
+CREATE TABLE IF NOT EXISTS bot_language (
+    user_id    INTEGER PRIMARY KEY,
+    lang       TEXT    NOT NULL CHECK (lang IN ('en', 'ru')),
+    chosen     INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT    NOT NULL DEFAULT (datetime('now'))
 );
 
 -- The MCP connector's OAuth state, see barabot/domains/mcp/oauth.py.

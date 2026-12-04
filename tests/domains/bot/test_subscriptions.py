@@ -161,9 +161,10 @@ def test_mcp_gives_the_connector():
 
     from barabot.core.config import WebConfig
     from barabot.domains.bot.service import mcp_text
+    from barabot.domains.bot.texts import EN
 
     cfg = SimpleNamespace(web=WebConfig("https://barabot.example", 8765))
-    text = mcp_text(cfg)  # pyright: ignore[reportArgumentType]
+    text = mcp_text(cfg, EN)  # pyright: ignore[reportArgumentType]
     assert "<code>https://barabot.example/mcp</code>" in text
     assert "Settings &gt; Connectors" in text
 
@@ -199,8 +200,10 @@ def test_start_points_the_menu_button_at_the_mini_app(tmp_path):
     )
     service = BotService(cfg, SimpleNamespace(client=Client()), "https://barabot.example/app/", drafter=None)  # pyright: ignore[reportArgumentType]
     asyncio.run(service.start())
-    menu, commands = requests
+    menu, commands, russian = requests
     assert isinstance(menu, SetBotMenuButtonRequest)
     assert menu.button.url == "https://barabot.example/app/"
-    assert isinstance(commands, SetBotCommandsRequest)
-    assert [c.command for c in commands.commands] == ["addsub", "mcp"]
+    assert isinstance(commands, SetBotCommandsRequest) and commands.lang_code == ""
+    assert [c.command for c in commands.commands] == ["addsub", "mcp", "lang"]
+    assert isinstance(russian, SetBotCommandsRequest) and russian.lang_code == "ru"
+    assert russian.commands[0].description == "Добавить подписку"
