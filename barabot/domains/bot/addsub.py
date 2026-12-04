@@ -13,6 +13,10 @@ The flow, one draft per user (see `drafts.py`):
 4. Save stores the subscription through `BarabotApi`, like every other
    interface, and offers the Mini App.
 
+Every request to the drafter is kept in `draft_turns`, and Save links the
+session's turns to the subscription, so a finding the user dislikes can be
+traced back to the words its subscription was drafted from.
+
 Only the newest bot message of a draft has working buttons: the flow
 clears the previous keyboard whenever it sends a new one, and a button on
 any other message answers "outdated". One lock per user keeps two
@@ -147,7 +151,7 @@ class AddSubFlow:
             old = await self._get(user_id)
             if old is not None and old.keyboard_msg_id is not None:
                 await self._screen.clear_keyboard(user_id, old.keyboard_msg_id)
-            draft = Draft(user_id, "describe")
+            draft = Draft(user_id, "describe", session=drafts.new_session())
             if text.strip():
                 await self._save(draft)  # a failed first request still leaves the draft to answer
                 await self._describe(draft, text.strip(), t)
@@ -205,8 +209,10 @@ class AddSubFlow:
             answer = await self._drafter.draft(user_id, current, draft.dialog, text)
         except DraftFailed as exc:
             log.warning("Could not draft a subscription for user %d: %s", user_id, exc)
+            await self._record(draft, text, current, None, error=str(exc))
             await self._screen.send(user_id, t.failed)
             return
+        await self._record(draft, text, current, answer)
         if isinstance(answer, Proposal) and answer.too_long:
             await self._screen.send(user_id, t.too_long_result)
             return
@@ -282,12 +288,45 @@ class AddSubFlow:
         except ApiError as exc:
             await self._screen.send(draft.user_id, t.save_failed.format(error=exc))
             return None
+        await asyncio.to_thread(drafts.link_turns, self._db_path, draft.session, row.id)
         await asyncio.to_thread(drafts.delete, self._db_path, draft.user_id)
         await self._screen.clear_keyboard(draft.user_id, message_id)
         await self._screen.send(
             draft.user_id, t.saved.format(id=row.id), [[WebApp(t.open_subscriptions, self._miniapp_url)]]
         )
         return None
+
+    async def _record(
+        self,
+        draft: Draft,
+        text: str,
+        current: Proposal | None,
+        answer: Proposal | Question | None,
+        error: str | None = None,
+    ) -> None:
+        """Keep the request in `draft_turns`. `answer` None means the drafter failed with `error`."""
+        fields: dict = {}
+        if answer is None:
+            outcome = "failed"
+        elif isinstance(answer, Question):
+            outcome, fields = "question", {"question": answer.text}
+        else:
+            outcome = "too_long" if answer.too_long else "proposal"
+            fields = {"author": answer.author, "author_not": answer.author_not, "query": answer.query}
+        shown = None
+        if current is not None:
+            shown = {"author": current.author, "author_not": current.author_not, "query": current.query}
+        await asyncio.to_thread(
+            drafts.record_turn,
+            self._db_path,
+            draft,
+            text,
+            self._drafter.name,
+            outcome,
+            current=shown,
+            error=error,
+            **fields,
+        )
 
     async def _clear(self, draft: Draft) -> None:
         if draft.keyboard_msg_id is not None:

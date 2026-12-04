@@ -12,7 +12,9 @@ its own schedule. A chat row stays when no subscription points to it any
 more.
 
 `revision` counts changes to the text the decider reads: author,
-author_not and query. Changing only the chats keeps it.
+author_not and query. Changing only the chats keeps it. Every revision's
+text is also kept in `subscription_revisions`, since matches name the
+revision they decided.
 """
 
 from __future__ import annotations
@@ -83,6 +85,7 @@ def add(
                 "INSERT INTO subscriptions (user_id, author, author_not, query) VALUES (?, ?, ?, ?) RETURNING id",
                 (user_id, author, author_not, query),
             ).fetchone()["id"]
+            _keep_revision(conn, sub_id)
             _link_chats(conn, sub_id, refs)
     finally:
         conn.close()
@@ -141,12 +144,21 @@ def update(
                     "WHERE id = ?",
                     (new_author, new_query, new_author_not, subscription_id),
                 )
+                _keep_revision(conn, subscription_id)
             if refs is not None:
                 conn.execute("DELETE FROM subscription_chats WHERE subscription_id = ?", (subscription_id,))
                 _link_chats(conn, subscription_id, refs)
             return _select(conn, *where)[0]
     finally:
         conn.close()
+
+
+def _keep_revision(conn: sqlite3.Connection, subscription_id: int) -> None:
+    conn.execute(
+        "INSERT OR IGNORE INTO subscription_revisions (subscription_id, revision, author, author_not, query) "
+        "SELECT id, revision, author, author_not, query FROM subscriptions WHERE id = ?",
+        (subscription_id,),
+    )
 
 
 def deactivate(db_path: Path, subscription_id: int, *, user_id: int | None = None) -> bool:

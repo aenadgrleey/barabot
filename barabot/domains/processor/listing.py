@@ -8,7 +8,8 @@ Steps of one run, each a DBOS step:
 4. decide_text   one decider request over the text for every subscription
 5. decide_photos   only if some subscription answered "unclear" and the
    listing has photos: the same questions for those subscriptions, with photos
-6. save_decisions   write `matches` for this version, mark it decided
+6. save_decisions   write `matches` for this version, mark it decided, and
+   keep the snapshot in `listing_versions`
 7. notify   enqueue `Notifier.notify` for this version, a child of this run;
    the notifier decides who hears what
 
@@ -185,7 +186,7 @@ class ListingProcessor(DBOSConfiguredInstance):
                     if second is not None:
                         by_id = {d.subscription_id: d for d in second}
                         decisions = [by_id.get(d.subscription_id, d) for d in decisions]
-        await self.save_decisions(key, version, decisions, revisions)
+        await self.save_decisions(key, version, decisions, revisions, snapshot)
         # In the workflow body, not a step: that makes the notify a child of this run.
         await self._notifier.enqueue(key, rev, version)
         return f"version {version}: {sum(d.matched for d in decisions)} match(es)"
@@ -230,10 +231,16 @@ class ListingProcessor(DBOSConfiguredInstance):
 
     @DBOS.step()
     async def save_decisions(
-        self, key: ListingKey, version: int, decisions: list[Decision], revisions: dict[int, int] | None = None
+        self,
+        key: ListingKey,
+        version: int,
+        decisions: list[Decision],
+        revisions: dict[int, int],
+        snapshot: Snapshot,
     ) -> None:
-        """`revisions`: subscription ID to the revision of the text that was decided."""
-        await asyncio.to_thread(self._save_decisions_blocking, key, version, decisions, revisions or {})
+        """`revisions`: subscription ID to the revision of the text that was decided.
+        `snapshot`: the content decided on, kept in `listing_versions`."""
+        await asyncio.to_thread(self._save_decisions_blocking, key, version, decisions, revisions, snapshot)
 
     # Blocking halves of the steps; they run in a worker thread.
 
@@ -319,19 +326,25 @@ class ListingProcessor(DBOSConfiguredInstance):
             conn.close()
 
     def _save_decisions_blocking(
-        self, key: ListingKey, version: int, decisions: list[Decision], revisions: dict[int, int]
+        self,
+        key: ListingKey,
+        version: int,
+        decisions: list[Decision],
+        revisions: dict[int, int],
+        snapshot: Snapshot,
     ) -> None:
         conn = connect(self._db_path)
         try:
             with transaction(conn):
                 conn.executemany(
                     "INSERT INTO matches (chat_id, album, ref, version, subscription_id, author_p, choice, "
-                    "confidence, round, matched, p_fits, subscription_revision) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+                    "confidence, round, matched, p_fits, subscription_revision, decider) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
                     "ON CONFLICT (chat_id, album, ref, version, subscription_id) DO UPDATE SET "
                     "author_p = excluded.author_p, choice = excluded.choice, confidence = excluded.confidence, "
                     "round = excluded.round, matched = excluded.matched, p_fits = excluded.p_fits, "
-                    "subscription_revision = excluded.subscription_revision, decided_at = datetime('now')",
+                    "subscription_revision = excluded.subscription_revision, decider = excluded.decider, "
+                    "decided_at = datetime('now')",
                     [
                         (
                             *key,
@@ -344,10 +357,13 @@ class ListingProcessor(DBOSConfiguredInstance):
                             int(d.matched),
                             d.p_fits,
                             revisions.get(d.subscription_id, 1),
+                            d.decider,
                         )
                         for d in decisions
                     ],
                 )
+                if decisions:
+                    self._keep_version(conn, key, version, snapshot)
                 conn.execute(
                     "UPDATE listings SET decided_version = ? WHERE chat_id = ? AND album = ? AND ref = ? AND version = ?",
                     (version, *key, version),
@@ -357,6 +373,15 @@ class ListingProcessor(DBOSConfiguredInstance):
                 self._log_decisions(conn, key, version, decisions, matched)
         finally:
             conn.close()
+
+    @staticmethod
+    def _keep_version(conn, key: ListingKey, version: int, snapshot: Snapshot) -> None:
+        """Save the decided content in `listing_versions`; `listings` drops it at the next version."""
+        conn.execute(
+            "INSERT OR IGNORE INTO listing_versions (chat_id, album, ref, version, text, media) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            (*key, version, snapshot.text, json.dumps(snapshot.media)),
+        )
 
     def _log_decisions(
         self, conn, key: ListingKey, version: int, decisions: list[Decision], matched: list[Decision]

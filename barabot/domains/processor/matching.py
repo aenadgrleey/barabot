@@ -60,6 +60,10 @@ class Decision:
     confidence: float
     round: int  # 1: text only, 2: text and photos
     p_fits: float = 1.0  # probability of the FITS option; default for steps recorded before it existed
+    # Which model answered, as source/model#prompt (see systemone.SystemOneDecider.name),
+    # saved in matches.decider. Part of the step's output, so a run recovered after
+    # a deploy keeps the name of the decider that actually answered.
+    decider: str = ""
 
     @property
     def matched(self) -> bool:

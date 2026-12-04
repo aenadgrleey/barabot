@@ -40,6 +40,7 @@ the provider reports, including responses the bot then rejects.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 from collections.abc import Sequence
@@ -307,6 +308,9 @@ SCHEMA = Schema(
 )
 
 
+PROMPT_HASH = hashlib.sha256((PROMPT + json.dumps(SCHEMA.schema, sort_keys=True)).encode()).hexdigest()[:8]
+
+
 @dataclass(frozen=True)
 class Proposal:
     author: str
@@ -329,6 +333,11 @@ class DraftFailed(Exception):
 
 
 class Drafter(Protocol):
+    @property
+    def name(self) -> str:
+        """Which model and prompt answer, saved with every /addsub turn in `draft_turns`."""
+        ...
+
     async def draft(
         self, user_id: int, current: Proposal | None, dialog: Sequence[Turn], message: str
     ) -> Proposal | Question: ...
@@ -409,6 +418,11 @@ class ModelDrafter:
     def __init__(self, model: Model, budget: Budget) -> None:
         self._model = model
         self._budget = budget
+
+    @property
+    def name(self) -> str:
+        """model#prompt, such as xiaomi/mimo-v2.6-flash#1a2b3c4d; the hash changes with PROMPT or SCHEMA."""
+        return f"{self._model.name}#{PROMPT_HASH}"
 
     async def aclose(self) -> None:
         await self._model.aclose()

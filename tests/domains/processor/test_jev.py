@@ -16,7 +16,7 @@ from barabot.domains.processor.matching import (
     Subscription,
     is_transient,
 )
-from barabot.domains.processor.systemone import build_questions
+from barabot.domains.processor.systemone import PROMPT_HASH, build_questions
 
 RENT = Subscription(1, "сдаёт жильё", "ищет жильё, продаёт что-то или пишет о другом", "квартира с балконом")
 RENT_2 = Subscription(2, "сдаёт жильё", "ищет жильё, продаёт что-то или пишет о другом", "квартира у метро")
@@ -108,9 +108,10 @@ def test_an_exhausted_budget_stops_requests(budget):
 def test_text_round_sends_text_only_and_reads_answers(budget):
     client = FakeClient()
     decisions = asyncio.run(JevDecider(client, budget).decide("Сдаю 2+kk", [RENT, RENT_2]))
+    name = f"jev/jev-latest#{PROMPT_HASH}"
     assert decisions == [
-        Decision(1, 0.97, "fits", 0.8, 1, p_fits=0.8),
-        Decision(2, 0.97, "unclear", 0.8, 1, p_fits=0.8),
+        Decision(1, 0.97, "fits", 0.8, 1, p_fits=0.8, decider=name),
+        Decision(2, 0.97, "unclear", 0.8, 1, p_fits=0.8, decider=name),
     ]
     request = client.requests[0]
     assert request["state"] == {"text": "Сдаю 2+kk"}
@@ -122,7 +123,7 @@ def test_photo_round_sends_images_with_the_opt_in_header(tmp_path: Path, budget)
     photo = tmp_path / "1-x.jpg"
     photo.write_bytes(b"jpeg")
     decisions = asyncio.run(JevDecider(client, budget).decide("Сдаю", [RENT_2], [photo]))
-    assert decisions == [Decision(2, 0.97, "unclear", 0.8, 2, p_fits=0.8)]
+    assert decisions == [Decision(2, 0.97, "unclear", 0.8, 2, p_fits=0.8, decider=f"jev/jev-latest#{PROMPT_HASH}")]
     request = client.requests[0]
     assert request["headers"] == IMAGES_HEADER
     assert [type(p) for p in request["state"]["photos"]] == [Image]

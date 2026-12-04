@@ -28,6 +28,7 @@ The wording comes from the barabot-jev-spike bench in agent-home
 
 from __future__ import annotations
 
+import hashlib
 import logging
 from collections.abc import Sequence
 from pathlib import Path
@@ -66,6 +67,9 @@ QUERY_PROMPT = "The message fits this request: {query}"
 # Description of the unclear option of the query choice.
 UNCLEAR_DESCRIPTION = "not enough information to decide"
 
+# Changes whenever a prompt above does; part of every Decision.decider.
+PROMPT_HASH = hashlib.sha256(f"{AUTHOR_PROMPT}\n{QUERY_PROMPT}\n{UNCLEAR_DESCRIPTION}".encode()).hexdigest()[:8]
+
 # 429, 5xx and network failures; both providers say to retry them with backoff.
 TRANSIENT_ERRORS = (TypeSafeRateLimitError, TypeSafeInternalServerError, TypeSafeAPIConnectionError)
 REJECTED_IMAGES = (TypeSafeBadRequestError, TypeSafeUnprocessableEntityError)
@@ -93,7 +97,7 @@ def build_questions(subscriptions: Sequence[Subscription], limit: int) -> tuple[
 
 
 def read_decisions(
-    answers, subscriptions: Sequence[Subscription], author_key: dict[int, str], round: int
+    answers, subscriptions: Sequence[Subscription], author_key: dict[int, str], round: int, decider: str = ""
 ) -> list[Decision]:
     decisions = []
     for sub in subscriptions:
@@ -107,6 +111,7 @@ def read_decisions(
                 confidence=choice.confidence,
                 round=round,
                 p_fits=p_fits,
+                decider=decider,
             )
         )
     return decisions
@@ -128,6 +133,11 @@ class SystemOneDecider:
         self._client = client
         self._budget = budget
         self._model = model
+
+    @property
+    def name(self) -> str:
+        """source/model#prompt, such as jev/jev-latest#1a2b3c4d."""
+        return f"{self.source}/{self._model}#{PROMPT_HASH}"
 
     def _request(self, text: str, photos: Sequence[Path]) -> dict[str, Any]:
         """Keyword arguments of `system_one` besides the questions and the model."""
@@ -178,7 +188,7 @@ class SystemOneDecider:
             input_tokens=input_tokens,
             output_tokens=output_tokens,
         )
-        return read_decisions(answers, subscriptions, author_key, round=round)
+        return read_decisions(answers, subscriptions, author_key, round=round, decider=self.name)
 
     async def aclose(self) -> None:
         await self._client.aclose()

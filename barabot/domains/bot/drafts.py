@@ -15,12 +15,19 @@ touched for `MAX_AGE_HOURS` is gone: the next text is not a refinement of
 something the user forgot about.
 
 Only the message in `keyboard_msg_id` has buttons that act on the draft.
+
+`session` identifies one /addsub. Every request to the drafter is kept in
+`draft_turns` under it (`record_turn`), and saving the draft links those
+turns to the new subscription (`link_turns`). The turns outlive the draft,
+so a subscription can be traced back to the words it was drafted from.
+
 Blocking; call through `asyncio.to_thread` from async code.
 """
 
 from __future__ import annotations
 
 import json
+import secrets
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
@@ -52,6 +59,11 @@ class Draft:
     dialog: tuple[Turn, ...] = ()
     chats: tuple[str, ...] = ()  # str(ChatRef), in the order the user added them
     keyboard_msg_id: int | None = None
+    session: str = ""  # see new_session; '' for drafts started before sessions existed
+
+
+def new_session() -> str:
+    return secrets.token_hex(8)
 
 
 @dataclass(frozen=True)
@@ -88,6 +100,7 @@ def get(db_path: Path, user_id: int) -> Draft | None:
         dialog=tuple(Turn(turn["role"], turn["text"]) for turn in json.loads(row["dialog"])),
         chats=tuple(json.loads(row["chats"])),
         keyboard_msg_id=row["keyboard_msg_id"],
+        session=row["session"],
     )
 
 
@@ -99,8 +112,8 @@ def save(db_path: Path, draft: Draft) -> None:
         with transaction(conn):
             conn.execute(
                 "INSERT OR REPLACE INTO drafts "
-                "(user_id, stage, author, author_not, query, dialog, chats, keyboard_msg_id, updated_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))",
+                "(user_id, stage, author, author_not, query, dialog, chats, keyboard_msg_id, session, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))",
                 (
                     draft.user_id,
                     draft.stage,
@@ -110,7 +123,64 @@ def save(db_path: Path, draft: Draft) -> None:
                     json.dumps(dialog, ensure_ascii=False),
                     json.dumps(list(draft.chats), ensure_ascii=False),
                     draft.keyboard_msg_id,
+                    draft.session,
                 ),
+            )
+    finally:
+        conn.close()
+
+
+def record_turn(
+    db_path: Path,
+    draft: Draft,
+    message: str,
+    drafter: str,
+    outcome: Literal["proposal", "question", "too_long", "failed"],
+    *,
+    current: dict[str, str | None] | None = None,
+    author: str | None = None,
+    author_not: str | None = None,
+    query: str | None = None,
+    question: str | None = None,
+    error: str | None = None,
+) -> None:
+    """Keep one request to the drafter: what it got from `draft` and `message`, and what came back."""
+    dialog = [{"role": turn.role, "text": turn.text} for turn in draft.dialog]
+    conn = connect(db_path)
+    try:
+        with transaction(conn):
+            conn.execute(
+                "INSERT INTO draft_turns (user_id, session, message, current, dialog, drafter, outcome, "
+                "author, author_not, query, question, error) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    draft.user_id,
+                    draft.session,
+                    message,
+                    None if current is None else json.dumps(current, ensure_ascii=False),
+                    json.dumps(dialog, ensure_ascii=False),
+                    drafter,
+                    outcome,
+                    author,
+                    author_not,
+                    query,
+                    question,
+                    error,
+                ),
+            )
+    finally:
+        conn.close()
+
+
+def link_turns(db_path: Path, session: str, subscription_id: int) -> None:
+    """Point the session's turns at the subscription it saved."""
+    if not session:
+        return
+    conn = connect(db_path)
+    try:
+        with transaction(conn):
+            conn.execute(
+                "UPDATE draft_turns SET subscription_id = ? WHERE session = ? AND subscription_id IS NULL",
+                (subscription_id, session),
             )
     finally:
         conn.close()
