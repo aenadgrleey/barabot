@@ -105,6 +105,8 @@ Mimo thinks about as long at every effort above none, so only minimal is worth i
 
 After the fixes, minimal: 65, 66 and 64 of 66 cases in three runs, 100% of posts right where the gold is right. Serbian or Ukrainian texts for Serbian or Ukrainian messages remain in some attempts; Jev matches them.
 
+Examples are fenced in `<example>` tags and the prompt ends by saying the real conversation follows. Before, they sat at the end of the prompt as bare `User:` and `Answer:` lines, the last one the bike dialog ending in "User: sell". With reasoning, the model sometimes took that example for the live conversation: its reasoning said "the message ends with a series of exchanges … User: bike … User: sell", and "iPhone 15" came back as a bike subscription, "велосипед" as a buyer's. Bare items: 4 wrong of 150 before, 0 of 200 after.
+
 The local glossary stays. Without it (`prompts/no_glossary.txt`) the score was within noise, but "саблет" became "планшет" again in one attempt and a transliterated Russian request got Serbian texts, so the keep-the-word rule alone does not hold the line.
 
 Decisions behind the cases, made while tuning:
