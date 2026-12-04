@@ -76,8 +76,14 @@ def language_keyboard(current: Lang) -> Keyboard:
     return [[Callback(("✓ " if lang == current else "") + LANGUAGE_NAMES[lang], LANG_PREFIX + lang) for lang in LANGS]]
 
 
-def markup(keyboard: Keyboard | None) -> ReplyInlineMarkup:
-    """Telethon inline buttons; an empty markup removes the buttons of an edited message."""
+def markup(keyboard: Keyboard | None) -> ReplyInlineMarkup | None:
+    """Telethon inline buttons, or None for no keyboard.
+
+    Telegram rejects an empty inline markup with REPLY_MARKUP_INVALID; a bot's edit without any markup
+    removes the buttons instead.
+    """
+    if not keyboard:
+        return None
     return ReplyInlineMarkup(
         [
             KeyboardInlineButtonRow(
@@ -88,7 +94,7 @@ def markup(keyboard: Keyboard | None) -> ReplyInlineMarkup:
                     for button in row
                 ]
             )
-            for row in keyboard or ()
+            for row in keyboard
         ]
     )
 
@@ -101,7 +107,7 @@ class TelethonScreen:
 
     async def send(self, user_id: int, text: str, keyboard: Keyboard | None = None) -> int:
         message = await self._client.send_message(
-            user_id, text, parse_mode=None, link_preview=False, buttons=markup(keyboard) if keyboard else None
+            user_id, text, parse_mode=None, link_preview=False, buttons=markup(keyboard)
         )
         return message.id
 
@@ -112,7 +118,7 @@ class TelethonScreen:
 
     async def clear_keyboard(self, user_id: int, message_id: int) -> None:
         try:
-            await self._client.edit_message(user_id, message_id, buttons=markup(None))
+            await self._client.edit_message(user_id, message_id, buttons=None)
         except Exception as exc:  # gone, too old to edit, or already without buttons
             log.debug("Could not clear the buttons of message %d for user %d: %s", message_id, user_id, exc)
 
