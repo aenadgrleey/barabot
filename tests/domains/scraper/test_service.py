@@ -77,7 +77,7 @@ def test_failed_optional_import_starts_local_telethon(monkeypatch, tmp_path, mod
 def test_reads_a_chat_as_soon_as_the_database_marks_it_joined(tmp_path):
     db = tmp_path / "barabot.sqlite"
     migrate(db)
-    subscriptions.add(db, user_id=1, author="a", query="q", chats=["@flats"])
+    subscriptions.save(db, user_id=1, author="a", query="q", chats=["@flats"])
     cfg = SimpleNamespace(db_path=db, watch_chats=[-1000000000999])
     ingest = AsyncMock()
     scraper = service.ScraperService(cfg, AsyncMock(), ingest=ingest)

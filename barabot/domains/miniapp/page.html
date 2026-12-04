@@ -88,6 +88,12 @@
   .bottombar button:active { opacity: 0.8; }
   .centered { min-height: calc(var(--tg-viewport-stable-height, 100vh) - var(--safe-top) - 160px);
               display: flex; flex-direction: column; justify-content: center; }
+  /* With no subscriptions everything fits on one screen, so the page is pinned and does not scroll. */
+  html.empty { overflow: hidden; overscroll-behavior: none; }
+  html.empty body { position: fixed; top: 0; left: 0; right: 0; height: var(--tg-viewport-height, 100vh);
+                    min-height: 0; overflow: hidden; display: flex; flex-direction: column; }
+  html.empty #root { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+  html.empty .centered { flex: 1; min-height: 0; }
 
   /* Sections */
   .section-header { margin: 0 var(--gutter) 7px; font-size: 13px; line-height: 1.3; text-transform: uppercase;
@@ -116,6 +122,14 @@
   .details { display: flex; gap: 12px; align-items: flex-start; padding: 12px var(--gutter) 14px; }
   .details + .row::before { left: var(--gutter); }
   .details-main { flex: 1; min-width: 0; }
+  .details-actions { flex: none; display: flex; gap: 8px; margin: -2px -4px 0 0; }
+  .icon-button { flex: none; width: 32px; height: 32px; padding: 0; border: 0; border-radius: 50%; cursor: pointer;
+                 display: grid; place-items: center; color: var(--accent);
+                 background: color-mix(in srgb, currentColor 12%, transparent); }
+  .icon-button svg { width: 18px; height: 18px; }
+  .icon-button.danger { color: var(--danger); }
+  .icon-button:active { opacity: 0.6; }
+  .icon-button:disabled { opacity: 0.4; cursor: default; }
   .kind { font-size: 13px; line-height: 1.3; font-weight: 500; color: var(--accent); margin-bottom: 2px; }
   .query { font-size: var(--body-size); line-height: 1.3; font-weight: 600; letter-spacing: -0.2px; }
   .facts { margin: 10px 0 0; padding: 8px 10px; border-radius: 8px;
@@ -149,15 +163,18 @@
   .chevron { flex: none; color: color-mix(in srgb, var(--hint) 70%, transparent); }
   .chevron svg { width: 8px; height: 13px; }
   .action:active, .action.pressed { background: color-mix(in srgb, var(--text) 8%, transparent); }
-  a.row.chat { color: inherit; text-decoration: none; cursor: pointer; }
-  a.row.chat:active { background: color-mix(in srgb, var(--text) 8%, transparent); }
+  .row.chat.linked { cursor: pointer; }
+  .row.chat.linked:active { background: color-mix(in srgb, var(--text) 8%, transparent); }
+  .row.chat.linked:has(.unlink:active) { background: none; }
 
-  /* Remove, at the foot of each subscription */
-  .remove { width: 100%; border: 0; margin: 0; background: none; text-align: left; cursor: pointer;
-            color: var(--danger); font: inherit; font-size: var(--body-size); }
-  .remove:active { background: color-mix(in srgb, var(--text) 8%, transparent); }
-  .remove:disabled { opacity: 0.5; cursor: default; }
-  .section.removing { opacity: 0; transform: scale(0.98); transition: opacity 0.2s, transform 0.2s; }
+  /* A light cross on each chat the user named takes it out of the subscription. */
+  .unlink { flex: none; width: 30px; height: 30px; margin-right: -7px; padding: 0; border: 0; border-radius: 50%;
+            display: grid; place-items: center; background: none; cursor: pointer;
+            color: color-mix(in srgb, var(--hint) 55%, transparent); }
+  .unlink svg { width: 12px; height: 12px; }
+  .unlink:active { color: var(--hint); background: color-mix(in srgb, var(--text) 8%, transparent); }
+  .section.removing, .row.removing { opacity: 0; transform: scale(0.98); transition: opacity 0.2s, transform 0.2s; }
+  .section.busy { pointer-events: none; }
 
   /* Language: the value sits on the right; a transparent native select over the row opens the picker. */
   .row.picker { cursor: pointer; }
@@ -216,9 +233,15 @@ const STRINGS = {
     heroText: "Barabot reads these chats and sends you the listings that match.",
     footer: "Matching listings arrive in your chat with the bot.",
     add: "Add subscription",
+    edit: "Change subscription",
     remove: "Remove subscription",
     removeAsk: "Remove “{query}”? The bot stops sending listings for it.",
     removeFailed: "Could not remove the subscription. Try again later.",
+    unlink: "Remove chat",
+    unlinkAsk: "Stop watching “{chat}” for “{query}”?",
+    unlinkFolderAsk: "Stop watching the folder “{chat}” and its chats for “{query}”?",
+    unlinkLast: "“{chat}” is the only chat of “{query}”. Remove the whole subscription?",
+    unlinkFailed: "Could not remove the chat. Try again later.",
     language: "Language",
     languageFooter: "The bot and this app both use it.",
     languageFailed: "Couldn't change the language. Try again.",
@@ -248,9 +271,15 @@ const STRINGS = {
     heroText: "Barabot читает эти чаты и присылает подходящие объявления.",
     footer: "Подходящие объявления приходят в чат с ботом.",
     add: "Добавить подписку",
+    edit: "Изменить подписку",
     remove: "Удалить подписку",
     removeAsk: "Удалить «{query}»? Бот перестанет присылать по ней объявления.",
     removeFailed: "Не удалось удалить подписку. Попробуйте позже.",
+    unlink: "Убрать чат",
+    unlinkAsk: "Перестать следить за «{chat}» в подписке «{query}»?",
+    unlinkFolderAsk: "Перестать следить за папкой «{chat}» и её чатами в подписке «{query}»?",
+    unlinkLast: "«{chat}» единственный чат в подписке «{query}». Удалить всю подписку?",
+    unlinkFailed: "Не удалось убрать чат. Попробуйте позже.",
     language: "Язык",
     languageFooter: "На нём говорят бот и это приложение.",
     languageFailed: "Не удалось сменить язык. Попробуйте ещё раз.",
@@ -297,8 +326,11 @@ const ICONS = {
   inbox: "M5.4 4h13.2a2 2 0 0 1 1.9 1.4l2 6.6c.1.2.1.4.1.6V18a2 2 0 0 1-2 2H3.4a2 2 0 0 1-2-2v-5.4c0-.2 0-.4.1-.6l2-6.6A2 2 0 0 1 5.4 4Zm0 2-1.8 6H8a1 1 0 0 1 1 1 3 3 0 0 0 6 0 1 1 0 0 1 1-1h4.4l-1.8-6H5.4Z",
   chevron: "M1.3 1.3a1 1 0 0 1 1.4 0l5 5a1 1 0 0 1 0 1.4l-5 5a1 1 0 1 1-1.4-1.4L5.6 7 1.3 2.7a1 1 0 0 1 0-1.4Z",
   updown: "M5 1.2 9 5.6H1L5 1.2Zm0 13.6L1 10.4h8L5 14.8Z",
+  pencil: "M15.9 3.6a2.2 2.2 0 0 1 3.1 0l1.4 1.4a2.2 2.2 0 0 1 0 3.1L9.6 18.9a2 2 0 0 1-.9.5l-4.3 1.2a.8.8 0 0 1-1-1l1.2-4.3c.1-.3.3-.7.5-.9L15.9 3.6Zm-1.2 3.6-8.4 8.4-.7 2.4 2.4-.7 8.4-8.4-1.7-1.7Z",
+  trash: "M9.5 2.5h5a1.5 1.5 0 0 1 1.5 1.5v1h4a1 1 0 1 1 0 2h-1l-.8 11.6A2.5 2.5 0 0 1 15.7 21H8.3a2.5 2.5 0 0 1-2.5-2.4L5 7H4a1 1 0 0 1 0-2h4V4a1.5 1.5 0 0 1 1.5-1.5ZM7 7l.8 11.5c0 .3.2.5.5.5h7.4c.3 0 .5-.2.5-.5L17 7H7Zm3 2.5a1 1 0 0 1 1 1v5a1 1 0 1 1-2 0v-5a1 1 0 0 1 1-1Zm4 0a1 1 0 0 1 1 1v5a1 1 0 1 1-2 0v-5a1 1 0 0 1 1-1Z",
+  cross: "M1.3 1.3a1 1 0 0 1 1.4 0L6 4.6l3.3-3.3a1 1 0 1 1 1.4 1.4L7.4 6l3.3 3.3a1 1 0 0 1-1.4 1.4L6 7.4l-3.3 3.3a1 1 0 0 1-1.4-1.4L4.6 6 1.3 2.7a1 1 0 0 1 0-1.4Z",
 };
-const VIEWBOXES = { chevron: "0 0 8.7 14", updown: "0 0 10 16" };
+const VIEWBOXES = { chevron: "0 0 8.7 14", updown: "0 0 10 16", cross: "0 0 12 12" };
 
 let tg = null;
 // The last data from the server; a removal updates it in place and renders again.
@@ -404,26 +436,41 @@ function chatLink(chat) {
   return null;
 }
 
-function chatRow(chat, inFolder, children) {
+// onRemove is set for the chats the user named; chats a folder brought in go with the folder.
+function chatRow(chat, inFolder, children, onRemove) {
   const status = t().status[chat.status] || chat.status;
   const label = chat.status === "expanded" ? status + " · " + count(children, t().chats) : status;
   const subtitle = el("div", { className: "row-subtitle" }, el("span", { className: chat.status }, label));
   if (chat.title && username(chat)) subtitle.append(" · " + username(chat));
   const link = chatLink(chat);
-  const row = el(link ? "a" : "div", { className: "row chat" + (inFolder ? " in-folder" : "") },
+  const row = el("div", { className: "row chat" + (inFolder ? " in-folder" : "") + (link ? " linked" : "") },
     avatar(chat),
     el("div", { className: "row-main" }, el("div", { className: "row-title" }, chatName(chat)), subtitle));
   if (link) {
-    row.href = link;
+    row.setAttribute("role", "link");
     // The Mini App stays open behind the chat, so the user comes back to the list.
-    row.addEventListener("click", (event) => {
-      event.preventDefault();
+    row.addEventListener("click", () => {
       haptic("light");
       if (tg && tg.openTelegramLink) tg.openTelegramLink(link);
       else window.location.href = link;
     });
   }
+  if (onRemove) {
+    const cross = el("button", { type: "button", className: "unlink", title: t().unlink }, icon("cross"));
+    cross.setAttribute("aria-label", t().unlink);
+    cross.addEventListener("click", (event) => {
+      event.stopPropagation();
+      onRemove(row);
+    });
+    row.append(cross);
+  }
   return row;
+}
+
+// The chats the user named: everything but the chats extracted from one of the subscription's folders.
+function namedChats(sub) {
+  const folders = new Set(sub.chats.filter((chat) => chat.status === "expanded").map((chat) => chat.chat));
+  return sub.chats.filter((chat) => chat.status === "expanded" || !folders.has(chat.folder));
 }
 
 function subscription(sub) {
@@ -431,30 +478,40 @@ function subscription(sub) {
   if (sub.author_not) facts.append(el("dt", {}, t().skip), el("dd", {}, sub.author_not));
   const chats = sub.chats.filter((chat) => chat.status !== "expanded").length;
   const kind = t().subscription + " · " + count(chats, t().chats);
+  const edit = iconButton("pencil", t().edit, "");
+  const remove = iconButton("trash", t().remove, " danger");
   const section = el("div", { className: "section" },
     el("div", { className: "details" },
       el("div", { className: "details-main" },
         el("div", { className: "kind" }, kind),
         el("div", { className: "query" }, sub.query),
-        facts)));
+        facts),
+      el("div", { className: "details-actions" }, edit, remove)));
+  edit.addEventListener("click", () => editSubscription(sub));
+  remove.addEventListener("click", () => removeSubscription(sub, section));
   // Chats from a folder go under the folder's row; the other chats come first.
-  const folders = new Set(sub.chats.filter((chat) => chat.status === "expanded").map((chat) => chat.chat));
-  const inFolder = (chat) => chat.status !== "expanded" && folders.has(chat.folder);
-  for (const chat of sub.chats) if (chat.status !== "expanded" && !inFolder(chat)) section.append(chatRow(chat));
-  for (const folder of sub.chats) {
+  const named = namedChats(sub);
+  const unlink = (chat) => (row) => removeChat(sub, chat, section, row);
+  for (const chat of named) if (chat.status !== "expanded") section.append(chatRow(chat, false, 0, unlink(chat)));
+  for (const folder of named) {
     if (folder.status !== "expanded") continue;
-    const children = sub.chats.filter((chat) => inFolder(chat) && chat.folder === folder.chat);
-    section.append(chatRow(folder, false, children.length));
+    const children = sub.chats.filter((chat) => !named.includes(chat) && chat.folder === folder.chat);
+    section.append(chatRow(folder, false, children.length, unlink(folder)));
     for (const chat of children) section.append(chatRow(chat, true));
   }
-  section.append(removeButton(sub, section));
   return section;
 }
 
-function removeButton(sub, section) {
-  const button = el("button", { type: "button", className: "row remove", textContent: t().remove });
-  button.addEventListener("click", () => removeSubscription(sub, section, button));
+function iconButton(name, label, extra) {
+  const button = el("button", { type: "button", className: "icon-button" + extra, title: label }, icon(name));
+  button.setAttribute("aria-label", label);
   return button;
+}
+
+// Changing happens in the chat with the bot, like adding: the start parameter makes it begin /editsub.
+function editSubscription(sub) {
+  haptic("medium");
+  openBot(current.bot_link + "?start=editsub-" + sub.id);
 }
 
 function supports(version) {
@@ -474,30 +531,64 @@ function tell(text) {
   else window.alert(text);
 }
 
-async function removeSubscription(sub, section, button) {
-  haptic("warning");
-  if (!(await ask(t().removeAsk.replace("{query}", sub.query)))) return;
-  button.disabled = true;
-  let response;
+function fill(text, values) {
+  return text.replace(/\{(\w+)\}/g, (match, key) => (key in values ? values[key] : match));
+}
+
+const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+// A DELETE that resolves to the response, or null when Barabot is unreachable. The section takes
+// no taps meanwhile.
+async function send(path, section) {
+  section.classList.add("busy");
   try {
-    response = await fetch("api/subscriptions/" + sub.id,
-      { method: "DELETE", headers: { Authorization: "tma " + tg.initData } });
+    return await fetch(path, { method: "DELETE", headers: { Authorization: "tma " + tg.initData } });
   } catch (e) {
-    button.disabled = false;
-    haptic("error");
-    return tell(t().unreachable);
+    return null;
+  } finally {
+    section.classList.remove("busy");
   }
+}
+
+async function failed(response, fallback) {
+  haptic("error");
+  if (!response) return tell(t().unreachable);
+  const data = await response.json().catch(() => ({}));
+  tell(data.error || fallback);
+}
+
+async function removeSubscription(sub, section, question) {
+  haptic("warning");
+  if (!(await ask(question || fill(t().removeAsk, { query: sub.query })))) return;
+  const response = await send("api/subscriptions/" + sub.id, section);
   // 404 means it is already gone, which is what the user asked for.
-  if (!response.ok && response.status !== 404) {
-    const data = await response.json().catch(() => ({}));
-    button.disabled = false;
-    haptic("error");
-    return tell(data.error || t().removeFailed);
-  }
+  if (!response || (!response.ok && response.status !== 404)) return failed(response, t().removeFailed);
   haptic("success");
   section.classList.add("removing");
-  await new Promise((resolve) => setTimeout(resolve, 200));
+  await pause(200);
   current.subscriptions = current.subscriptions.filter((other) => other.id !== sub.id);
+  render(current);
+}
+
+// The last chat cannot go on its own, so the cross on it offers to remove the subscription.
+async function removeChat(sub, chat, section, row) {
+  const values = { chat: chatName(chat), query: sub.query };
+  if (namedChats(sub).length <= 1) return removeSubscription(sub, section, fill(t().unlinkLast, values));
+  haptic("warning");
+  const question = chat.status === "expanded" ? t().unlinkFolderAsk : t().unlinkAsk;
+  if (!(await ask(fill(question, values)))) return;
+  const response = await send(
+    "api/subscriptions/" + sub.id + "/chats?chat=" + encodeURIComponent(chat.chat), section);
+  if (response && response.status === 404) {
+    current.subscriptions = current.subscriptions.filter((other) => other.id !== sub.id);
+    return render(current);
+  }
+  if (!response || !response.ok) return failed(response, t().unlinkFailed);
+  const body = await response.json();
+  haptic("success");
+  row.classList.add("removing");
+  await pause(200);
+  current.subscriptions = current.subscriptions.map((other) => (other.id === sub.id ? body.subscription : other));
   render(current);
 }
 
@@ -508,8 +599,8 @@ function hero(iconName, title, text, quiet) {
     el("p", {}, text));
 }
 
+// Opens the chat with the bot and closes the app: the bot carries on from there.
 function openBot(link) {
-  haptic("light");
   if (tg && tg.openTelegramLink) {
     tg.openTelegramLink(link);
     tg.close();
@@ -524,6 +615,7 @@ function blockedAlert(botLink) {
     el("div", { className: "chevron" }, icon("chevron")));
   action.addEventListener("click", (event) => {
     event.preventDefault();
+    haptic("light");
     openBot(botLink);
   });
   return el("div", { className: "section alert" },
@@ -584,14 +676,14 @@ function render(data) {
   root.replaceChildren();
   const subs = data.subscriptions;
   const blocked = data.notifications_blocked;
-  addButton(data.bot_link);
+  addButton();
+  document.documentElement.classList.toggle("empty", subs.length === 0);
   // The warning goes above the list: nothing there works until the bot can write.
   if (subs.length === 0) {
-    if (blocked) root.append(blockedAlert(data.bot_link));
-    const empty = hero("inbox", t().emptyTitle, t().emptyText);
-    root.append(blocked ? empty : el("div", { className: "centered" }, empty));
-    root.append(...languagePicker(changeLanguage));
     window.scrollTo(0, 0);
+    if (blocked) root.append(blockedAlert(data.bot_link));
+    root.append(el("div", { className: "centered" }, hero("inbox", t().emptyTitle, t().emptyText)));
+    root.append(...languagePicker(changeLanguage));
     return;
   }
   const top = hero("bell", count(subs.length, t().subscriptions), t().heroText);
@@ -694,13 +786,12 @@ function paintChrome() {
 // Made once; a re-render only changes its text.
 let addButtonNode = null;
 
-function addButton(botLink) {
+function addButton() {
   if (!addButtonNode) {
     addButtonNode = el("button", { type: "button" });
     addButtonNode.addEventListener("click", () => {
       haptic("medium");
-      tg.openTelegramLink(botLink + "?start=addsub");
-      tg.close();
+      openBot(current.bot_link + "?start=addsub");
     });
     document.body.append(el("div", { className: "bottombar" }, addButtonNode));
   }

@@ -50,6 +50,25 @@ class Texts:
     save_failed: str  # {error}
     saved: str  # {id}
     open_subscriptions: str
+    edit_title: str  # {id}, in place of proposal_title while changing a subscription
+    edit_ask: str  # /editsub without a subscription
+    edit_missing: str  # {id}
+    edit_cancelled: str  # {id}
+    updated: str  # {id}
+
+    # removesub.py; posts_from, not_from, about, chats_label and cancel come from above
+    remove_ask: str
+    remove_found: str  # {search}
+    remove_none: str
+    remove_no_match: str  # {search}
+    remove_confirm: str  # {id}, above the full subscription
+    remove_warning: str
+    remove_done: str  # {id}
+    remove_gone: str  # {id}
+    remove_kept: str  # {id}
+    remove_closed: str
+    delete: str
+
     confirm: str
     cancel: str
     save: str
@@ -71,12 +90,14 @@ EN = Texts(
     menu_button="Subscriptions",
     commands=(
         ("addsub", "Add a subscription"),
+        ("removesub", "Remove a subscription"),
         ("mcp", "Manage subscriptions from your AI assistant"),
         ("lang", "Switch the language"),
     ),
     welcome=(
         "Hi! I watch Telegram chats and send you new posts that match your subscriptions.\n\n"
         "/addsub adds a subscription.\n"
+        "/removesub removes one; add words to find it, like /removesub bike.\n"
         "/mcp connects your AI assistant, so you can manage subscriptions by talking to it.\n"
         "/lang switches the language.\n\n"
         "The Subscriptions button opens the ones you have."
@@ -107,7 +128,7 @@ EN = Texts(
     ),
     chats_recent=" Or tap chats from your earlier subscriptions.",
     chats_label="Chats: ",
-    chats_more="Send more chats, or press Save.",
+    chats_more="Tap a chat to take it out, send more chats, or press Save.",
     not_found="I found no chats in that. Send @usernames or t.me links.",
     unreadable="I couldn't read {chats}.",
     too_many="A subscription takes up to {max} chats; I kept the first {max}.",
@@ -117,6 +138,22 @@ EN = Texts(
     save_failed="Couldn't save the subscription: {error}",
     saved="Subscription #{id} saved. Matching new posts will arrive in this chat.",
     open_subscriptions="Open subscriptions",
+    edit_title="Subscription #{id}:",
+    edit_ask="Which subscription? Open your subscriptions and tap the pencil next to the one to change.",
+    edit_missing="There's no subscription #{id}. Open your subscriptions to pick one.",
+    edit_cancelled="Cancelled. Subscription #{id} stays as it was.",
+    updated="Subscription #{id} updated.",
+    remove_ask="Which subscription should I remove?",
+    remove_found='Subscriptions with "{search}". Which one should I remove?',
+    remove_none="You have no subscriptions. Send /addsub to add one.",
+    remove_no_match='No subscription has "{search}". Send /removesub to see them all.',
+    remove_confirm="Remove subscription #{id}?",
+    remove_warning="The bot stops sending listings for it.",
+    remove_done="Subscription #{id} removed.",
+    remove_gone="Subscription #{id} is already gone.",
+    remove_kept="Cancelled. Subscription #{id} stays.",
+    remove_closed="Cancelled.",
+    delete="Delete",
     confirm="Confirm",
     cancel="Cancel",
     save="Save",
@@ -135,12 +172,14 @@ RU = Texts(
     menu_button="Подписки",
     commands=(
         ("addsub", "Добавить подписку"),
+        ("removesub", "Удалить подписку"),
         ("mcp", "Управлять подписками через ИИ-ассистента"),
         ("lang", "Сменить язык"),
     ),
     welcome=(
         "Привет! Я слежу за чатами в Telegram и присылаю новые посты, которые подходят под ваши подписки.\n\n"
         "/addsub добавляет подписку.\n"
+        "/removesub удаляет подписку; чтобы найти её, добавьте слова, например /removesub велосипед.\n"
         "/mcp подключает ИИ-ассистента, чтобы управлять подписками в разговоре с ним.\n"
         "/lang переключает язык.\n\n"
         "Кнопка «Подписки» открывает ваши подписки."
@@ -172,7 +211,7 @@ RU = Texts(
     ),
     chats_recent=" Или выберите чаты из прошлых подписок.",
     chats_label="Чаты: ",
-    chats_more="Пришлите ещё чаты или нажмите «Сохранить».",
+    chats_more="Нажмите на чат, чтобы убрать его, пришлите ещё чаты или нажмите «Сохранить».",
     not_found="Чатов здесь не нашлось. Пришлите @username или ссылки t.me.",
     unreadable="Не удалось разобрать: {chats}.",
     too_many="В подписке может быть до {max} чатов, оставлены первые {max}.",
@@ -182,6 +221,22 @@ RU = Texts(
     save_failed="Не удалось сохранить подписку: {error}",
     saved="Подписка №{id} сохранена. Подходящие новые посты будут приходить в этот чат.",
     open_subscriptions="Открыть подписки",
+    edit_title="Подписка №{id}:",
+    edit_ask="Какую подписку изменить? Откройте подписки и нажмите на карандаш рядом с нужной.",
+    edit_missing="Подписки №{id} нет. Откройте подписки, чтобы выбрать.",
+    edit_cancelled="Отменено. Подписка №{id} осталась как была.",
+    updated="Подписка №{id} обновлена.",
+    remove_ask="Какую подписку удалить?",
+    remove_found="Подписки со словами «{search}». Какую удалить?",
+    remove_none="Подписок нет. Чтобы добавить, отправьте /addsub.",
+    remove_no_match="Подписок со словами «{search}» нет. Отправьте /removesub, чтобы увидеть все.",
+    remove_confirm="Удалить подписку №{id}?",
+    remove_warning="Бот перестанет присылать по ней объявления.",
+    remove_done="Подписка №{id} удалена.",
+    remove_gone="Подписки №{id} уже нет.",
+    remove_kept="Отменено. Подписка №{id} остаётся.",
+    remove_closed="Отменено.",
+    delete="Удалить",
     confirm="Подтвердить",
     cancel="Отмена",
     save="Сохранить",

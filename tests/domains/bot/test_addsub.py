@@ -103,9 +103,9 @@ def test_an_old_draft_is_gone(db):
 
 
 def test_recent_chats_are_the_users_own_newest_first_without_failed_or_folder_children(db):
-    subscriptions.add(db, user_id=USER, author="a", query="q", chats=["@old_chat"])
-    subscriptions.add(db, user_id=USER, author="a", query="q", chats=["@new_chat", "@dead_chat", "t.me/addlist/f1"])
-    subscriptions.add(db, user_id=7, author="a", query="q", chats=["@someone_elses"])
+    subscriptions.save(db, user_id=USER, author="a", query="q", chats=["@old_chat"])
+    subscriptions.save(db, user_id=USER, author="a", query="q", chats=["@new_chat", "@dead_chat", "t.me/addlist/f1"])
+    subscriptions.save(db, user_id=7, author="a", query="q", chats=["@someone_elses"])
     conn = connect(db)
     conn.execute("UPDATE chats SET status = 'failed' WHERE value = 'dead_chat'")
     conn.execute("UPDATE chats SET title = 'New chat' WHERE value = 'new_chat'")
@@ -425,7 +425,7 @@ def test_a_model_failure_keeps_the_draft(db):
 
 
 def test_recent_chats_are_buttons_that_toggle(db):
-    subscriptions.add(db, user_id=USER, author="a", query="q", chats=["@flats_prague", "@bazar_cz"])
+    subscriptions.save(db, user_id=USER, author="a", query="q", chats=["@flats_prague", "@bazar_cz"])
     flow, screen, _ = make_flow(db, FLAT)
     run(flow.start(USER, "flat"))
     tap(flow, screen, CONFIRM)
@@ -448,7 +448,7 @@ def test_recent_chats_are_buttons_that_toggle(db):
 
 
 def test_someone_elses_chat_id_is_refused(db):
-    subscriptions.add(db, user_id=7, author="a", query="q", chats=["@private_one"])
+    subscriptions.save(db, user_id=7, author="a", query="q", chats=["@private_one"])
     flow, screen, _ = make_flow(db, FLAT)
     run(flow.start(USER, "flat"))
     tap(flow, screen, CONFIRM)
@@ -466,6 +466,114 @@ def test_cancel_and_a_new_addsub_drop_the_draft(db):
     tap(flow, screen, CANCEL)
     assert drafts.get(db, USER) is None
     assert not run(flow.on_text(USER, "flat"))
+
+
+def test_a_typed_chat_is_a_button_that_takes_it_out(db):
+    flow, screen, _ = make_flow(db, FLAT)
+    run(flow.start(USER, "flat"))
+    tap(flow, screen, CONFIRM)
+    run(flow.on_text(USER, "@flats_prague @bazar_cz"))
+    _, keyboard = screen.last()
+    assert [row[0].text for row in keyboard[:-1]] == ["✓ @flats_prague", "✓ @bazar_cz"]
+    assert tap(flow, screen, keyboard[0][0].data) is None
+    text, keyboard = screen.last()
+    assert "Chats: @bazar_cz" in text
+    assert [row[0].text for row in keyboard[:-1]] == ["✓ @bazar_cz"]
+    assert drafts.get(db, USER).chats == ("@bazar_cz",)  # pyright: ignore[reportOptionalMemberAccess]
+
+
+def _expand(db, slug, *children):
+    """The joiner's work on a folder link: expanded, with its chats linked to every subscription naming it."""
+    conn = connect(db)
+    folder = conn.execute("SELECT id FROM chats WHERE kind = 'list' AND value = ?", (slug,)).fetchone()[0]
+    conn.execute("UPDATE chats SET status = 'expanded', title = 'Prague folder' WHERE id = ?", (folder,))
+    for child in children:
+        conn.execute("INSERT INTO chats (kind, value, parent_id) VALUES ('username', ?, ?)", (child, folder))
+        conn.execute(
+            "INSERT INTO subscription_chats (subscription_id, chat) SELECT sc.subscription_id, c.id "
+            "FROM subscription_chats sc, chats c WHERE sc.chat = ? AND c.value = ?",
+            (folder, child),
+        )
+    conn.close()
+
+
+def test_editsub_makes_the_subscription_the_draft_and_saves_into_it(db):
+    sub = subscriptions.save(
+        db,
+        user_id=USER,
+        author="продаёт велосипед",
+        query="шоссейный",
+        chats=["@bikes", "@bazar_cz", "t.me/addlist/f1"],
+    ).id
+    _expand(db, "f1", "from_folder")
+    cheaper = Proposal("продаёт велосипед", None, "шоссейный до 500 €")
+    flow, screen, drafter = make_flow(db, cheaper)
+    run(flow.start_edit(USER, sub))
+    text, keyboard = screen.last()
+    assert text.startswith(f"Subscription #{sub}:") and "About: шоссейный" in text
+    assert [b.data for b in keyboard[0]] == [CONFIRM, CANCEL]
+    # The chats a folder brought in are not the user's to pick: the folder is.
+    draft = drafts.get(db, USER)
+    assert draft is not None and draft.subscription_id == sub
+    assert draft.chats == ("@bikes", "@bazar_cz", "https://t.me/addlist/f1")
+
+    run(flow.on_text(USER, "up to 500 euro"))
+    assert drafter.calls == [(Proposal("продаёт велосипед", None, "шоссейный"), (), "up to 500 euro")]
+    assert screen.last()[0].startswith(f"Subscription #{sub}:")
+    tap(flow, screen, CONFIRM)
+    text, keyboard = screen.last()
+    assert "Chats: @bikes, @bazar_cz, Prague folder" in text
+    assert [row[0].text for row in keyboard[:-1]] == ["✓ @bikes", "✓ @bazar_cz", "✓ Prague folder"]
+    tap(flow, screen, keyboard[1][0].data)
+    tap(flow, screen, SAVE)
+
+    [row] = subscriptions.list_all(db, user_id=USER)
+    assert (row.id, row.query, row.author_not, row.revision) == (sub, cheaper.query, None, 2)
+    assert {str(chat.ref) for chat in row.chats} == {"@bikes", "https://t.me/addlist/f1", "@from_folder"}
+    text, keyboard = screen.last()
+    assert text == EN.updated.format(id=sub)
+    assert keyboard == [[WebApp("Open subscriptions", "https://barabot.example/app/")]]
+    assert drafts.get(db, USER) is None
+
+
+def test_editsub_cancel_keeps_the_subscription_and_another_users_subscription_is_missing(db):
+    sub = subscriptions.save(db, user_id=USER, author="a", query="q", chats=["@bikes"]).id
+    theirs = subscriptions.save(db, user_id=7, author="a", query="q", chats=["@bikes"]).id
+    flow, screen, _ = make_flow(db)
+    run(flow.start_edit(USER, theirs))
+    assert screen.last()[0] == EN.edit_missing.format(id=theirs)
+    assert drafts.get(db, USER) is None
+    run(flow.start_edit(USER, sub))
+    tap(flow, screen, CONFIRM)
+    tap(flow, screen, screen.last()[1][0][0].data)  # the only chat goes
+    assert tap(flow, screen, SAVE) == EN.no_chats
+    tap(flow, screen, CANCEL)
+    assert screen.last()[0] == EN.edit_cancelled.format(id=sub)
+    [row] = subscriptions.list_all(db, user_id=USER)
+    assert [str(chat.ref) for chat in row.chats] == ["@bikes"] and row.revision == 1
+
+
+def test_a_subscription_removed_while_editing_drops_the_draft(db):
+    sub = subscriptions.save(db, user_id=USER, author="a", query="q", chats=["@bikes"]).id
+    flow, screen, _ = make_flow(db)
+    run(flow.start_edit(USER, sub))
+    tap(flow, screen, CONFIRM)
+    subscriptions.deactivate(db, sub)
+    assert tap(flow, screen, SAVE) is None
+    assert screen.last()[0] == EN.edit_missing.format(id=sub)
+    assert drafts.get(db, USER) is None
+    assert screen.with_buttons() == [screen.sent[-1]]  # only the Mini App button
+
+
+def test_addsub_after_editsub_adds_a_new_subscription(db):
+    sub = subscriptions.save(db, user_id=USER, author="a", query="q", chats=["@bikes"]).id
+    flow, screen, _ = make_flow(db, FLAT)
+    run(flow.start_edit(USER, sub))
+    run(flow.start(USER, "flat"))
+    tap(flow, screen, CONFIRM)
+    run(flow.on_text(USER, "@flats_prague"))
+    tap(flow, screen, SAVE)
+    assert [row.query for row in subscriptions.list_all(db, user_id=USER)] == ["q", FLAT.query]
 
 
 # --- the bot's routing ----------------------------------------------------
@@ -509,6 +617,19 @@ def test_commands_and_text_are_routed(db):
     run(service.handle(USER, "a flat please"))
     assert "Posts from" in client.sent[-1]
     run(service.handle(USER, "/whatever"))
+    assert client.sent[-1] == EN.welcome
+
+
+def test_editsub_is_routed_from_the_command_and_the_mini_app_link(db):
+    sub = subscriptions.save(db, user_id=USER, author="a", query="bikes", chats=["@bikes"]).id
+    service, client = make_service(db)
+    run(service.handle(USER, f"/start editsub-{sub}"))
+    assert client.sent[-1].startswith(f"Subscription #{sub}:")
+    run(service.handle(USER, f"/editsub #{sub}"))
+    assert client.sent[-1].startswith(f"Subscription #{sub}:")
+    run(service.handle(USER, "/editsub"))
+    assert client.sent[-1] == EN.edit_ask
+    run(service.handle(USER, "/start editsub-x"))
     assert client.sent[-1] == EN.welcome
 
 

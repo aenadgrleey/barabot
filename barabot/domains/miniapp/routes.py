@@ -7,6 +7,9 @@ about. Inside the app:
     /                    the page, opened from the bot's menu button at `page_url`
     /api/subscriptions   JSON; Authorization: tma <initData>
     /api/subscriptions/ID  DELETE removes one of the user's subscriptions; same header
+    /api/subscriptions/ID/chats?chat=REF
+                         DELETE stops reading one chat the user named, with the chats
+                         its folder brought in; answers {"subscription": ...}; same header
     /api/photos/NAME     a chat photo the joiner downloaded; same header, and only
                          photos of chats in the user's own subscriptions
     /api/language        POST {"language": "en" | "ru"}; same header
@@ -17,8 +20,9 @@ is the bot's side of that: it also redoes the user's bot menu.
 
 The page sends Telegram's initData with every request; `init_data.verify`
 turns it into the user ID, so there are no sessions or tokens to store.
-Adding a subscription happens in the chat with the bot: the page's button opens
-it with `?start=addsub`, which starts /addsub. Removing one happens on the page.
+Adding and changing a subscription happen in the chat with the bot: the page
+opens it with `?start=addsub` or `?start=editsub-ID`, which start /addsub or
+/editsub. Removing a subscription or one of its chats happens on the page.
 """
 
 from __future__ import annotations
@@ -34,7 +38,7 @@ from starlette.requests import Request
 from starlette.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from starlette.routing import Route
 
-from barabot.api import BarabotApi, SubscriptionNotFound, SubscriptionRow
+from barabot.api import BarabotApi, InvalidRequest, SubscriptionNotFound, SubscriptionRow
 from barabot.core.db import connect
 from barabot.domains.bot import language, reach
 from barabot.domains.bot.language import Lang
@@ -155,6 +159,19 @@ def build_app(
             return JSONResponse({"error": "This subscription is already gone."}, status_code=404)
         return Response(status_code=204)
 
+    async def remove_chat(request: Request) -> Response:
+        try:
+            user_id = _user(request, bot_token).id
+        except init_data.InvalidInitData as exc:
+            return JSONResponse({"error": str(exc)}, status_code=401)
+        try:
+            row = await api.remove_chat(user_id, request.path_params["id"], request.query_params.get("chat", ""))
+        except SubscriptionNotFound:
+            return JSONResponse({"error": "This subscription is already gone."}, status_code=404)
+        except InvalidRequest as exc:
+            return JSONResponse({"error": str(exc)}, status_code=400)
+        return JSONResponse({"subscription": _view(row)})
+
     async def photo(request: Request) -> Response:
         try:
             user_id = _user(request, bot_token).id
@@ -174,6 +191,7 @@ def build_app(
             Route("/", page),
             Route("/api/subscriptions", subscriptions),
             Route("/api/subscriptions/{id:int}", remove, methods=["DELETE"]),
+            Route("/api/subscriptions/{id:int}/chats", remove_chat, methods=["DELETE"]),
             Route("/api/photos/{name}", photo),
             Route("/api/language", set_language, methods=["POST"]),
         ]

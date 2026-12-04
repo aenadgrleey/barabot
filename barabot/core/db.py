@@ -246,6 +246,7 @@ CREATE TABLE IF NOT EXISTS draft_usage (
 --   dialog           JSON turns since the last proposal: a question and its answer
 --   chats            JSON list of chat references, as str(ChatRef)
 --   keyboard_msg_id  the one bot message whose buttons still act on the draft
+--   subscription_id  the subscription /editsub changes; NULL for a new one
 CREATE TABLE IF NOT EXISTS drafts (
     user_id         INTEGER PRIMARY KEY,
     stage           TEXT    NOT NULL CHECK (stage IN ('describe', 'proposed', 'chats')),
@@ -255,6 +256,7 @@ CREATE TABLE IF NOT EXISTS drafts (
     dialog          TEXT    NOT NULL DEFAULT '[]',
     chats           TEXT    NOT NULL DEFAULT '[]',
     keyboard_msg_id INTEGER,
+    subscription_id INTEGER,
     updated_at      TEXT    NOT NULL DEFAULT (datetime('now'))
 );
 
@@ -286,6 +288,7 @@ _ADDED_COLUMNS = {
     "subscriptions": {"revision": "INTEGER NOT NULL DEFAULT 1"},
     "chats": {"username": "TEXT", "photo": "TEXT", "details_at": "TEXT"},
     "jev_usage": {"source": "TEXT NOT NULL DEFAULT 'jev'"},
+    "drafts": {"subscription_id": "INTEGER"},
 }
 
 

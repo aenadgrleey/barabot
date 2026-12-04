@@ -11,6 +11,12 @@ the scraper resolves new chats, joins them and updates their status on
 its own schedule. A chat row stays when no subscription points to it any
 more.
 
+The scraper reads a folder link once and links the chats it extracted to
+every subscription that named the folder by then. Naming a folder that is
+already read links its chats here, so a new subscription and a changed
+chat list both keep them. `named_chats` is the list the user wrote: the
+chats a folder brought in are left out.
+
 `revision` counts changes to the text the decider reads: author,
 author_not and query. Changing only the chats keeps it.
 """
@@ -21,10 +27,13 @@ import sqlite3
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TypeVar
 
 from barabot.core.chats import ChatId, ChatRef, ChatStatus, parse_chat, ref_from_row, ref_to_row
 from barabot.core.db import connect, transaction
 from barabot.core.unset import UNSET, Unset
+
+_T = TypeVar("_T")
 
 
 @dataclass(frozen=True)
@@ -65,28 +74,62 @@ def parse_chats(chats: Sequence[str | int]) -> list[ChatRef]:
     return list(dict.fromkeys(parse_chat(raw) for raw in chats))
 
 
-def add(
+def save(
     db_path: Path,
     *,
     user_id: int,
-    author: str,
-    query: str,
-    chats: Sequence[str | int],
-    author_not: str | None = None,
-) -> int:
-    author, query, author_not = clean_text(author, query, author_not)
-    refs = parse_chats(chats)
+    subscription_id: int | None = None,
+    author: str | Unset = UNSET,
+    author_not: str | None | Unset = UNSET,
+    query: str | Unset = UNSET,
+    chats: Sequence[str | int] | Unset = UNSET,
+) -> SubscriptionRow | None:
+    """Create a subscription, or change the user's active one with `subscription_id`.
+
+    The only way to write a subscription, so a new one and a changed one go
+    through the same checks. A new subscription needs author, query and chats.
+    For an existing one UNSET keeps a field and `chats` replaces the whole
+    list. Returns None if `subscription_id` is missing, removed or someone else's.
+    """
+    refs = None if chats is UNSET else parse_chats(chats)
     conn = connect(db_path)
     try:
         with transaction(conn):
-            sub_id = conn.execute(
-                "INSERT INTO subscriptions (user_id, author, author_not, query) VALUES (?, ?, ?, ?) RETURNING id",
-                (user_id, author, author_not, query),
-            ).fetchone()["id"]
-            _link_chats(conn, sub_id, refs)
+            current = None
+            if subscription_id is not None:
+                rows = _select(conn, "id = ? AND user_id = ? AND active = 1", (subscription_id, user_id))
+                if not rows:
+                    return None
+                current = rows[0]
+            text = clean_text(
+                _keep(author, current.author if current else ""),
+                _keep(query, current.query if current else ""),
+                _keep(author_not, current.author_not if current else None),
+            )
+            if current is None:
+                if refs is None:
+                    raise ValueError("a subscription needs at least one chat")
+                sub_id = int(
+                    conn.execute(
+                        "INSERT INTO subscriptions (user_id, author, query, author_not) VALUES (?, ?, ?, ?) "
+                        "RETURNING id",
+                        (user_id, *text),
+                    ).fetchone()["id"]
+                )
+            else:
+                sub_id = current.id
+                if text != (current.author, current.query, current.author_not):
+                    conn.execute(
+                        "UPDATE subscriptions SET author = ?, query = ?, author_not = ?, revision = revision + 1 "
+                        "WHERE id = ?",
+                        (*text, sub_id),
+                    )
+            if refs is not None:
+                conn.execute("DELETE FROM subscription_chats WHERE subscription_id = ?", (sub_id,))
+                _link_chats(conn, sub_id, refs)
+            return _select(conn, "id = ?", (sub_id,))[0]
     finally:
         conn.close()
-    return int(sub_id)
 
 
 def get(db_path: Path, subscription_id: int, *, user_id: int) -> SubscriptionRow | None:
@@ -107,46 +150,10 @@ def list_all(db_path: Path, *, user_id: int | None = None, active_only: bool = F
         conn.close()
 
 
-def update(
-    db_path: Path,
-    subscription_id: int,
-    *,
-    user_id: int,
-    author: str | Unset = UNSET,
-    author_not: str | None | Unset = UNSET,
-    query: str | Unset = UNSET,
-    chats: Sequence[str | int] | Unset = UNSET,
-) -> SubscriptionRow | None:
-    """Change the given fields of the user's active subscription; UNSET keeps a field.
-
-    Returns None if the subscription is missing, removed or someone else's.
-    """
-    refs = None if chats is UNSET else parse_chats(chats)
-    conn = connect(db_path)
-    try:
-        with transaction(conn):
-            where = ("id = ? AND user_id = ? AND active = 1", (subscription_id, user_id))
-            rows = _select(conn, *where)
-            if not rows:
-                return None
-            current = rows[0]
-            new_author, new_query, new_author_not = clean_text(
-                current.author if author is UNSET else author,
-                current.query if query is UNSET else query,
-                current.author_not if author_not is UNSET else author_not,
-            )
-            if (new_author, new_query, new_author_not) != (current.author, current.query, current.author_not):
-                conn.execute(
-                    "UPDATE subscriptions SET author = ?, query = ?, author_not = ?, revision = revision + 1 "
-                    "WHERE id = ?",
-                    (new_author, new_query, new_author_not, subscription_id),
-                )
-            if refs is not None:
-                conn.execute("DELETE FROM subscription_chats WHERE subscription_id = ?", (subscription_id,))
-                _link_chats(conn, subscription_id, refs)
-            return _select(conn, *where)[0]
-    finally:
-        conn.close()
+def named_chats(row: SubscriptionRow) -> list[ChatRef]:
+    """The chats the user named, without the ones extracted from a folder this subscription names."""
+    refs = {chat.ref for chat in row.chats}
+    return [chat.ref for chat in row.chats if chat.folder is None or chat.folder not in refs]
 
 
 def deactivate(db_path: Path, subscription_id: int, *, user_id: int | None = None) -> bool:
@@ -164,15 +171,27 @@ def deactivate(db_path: Path, subscription_id: int, *, user_id: int | None = Non
     return row is not None
 
 
+def _keep(value: _T | Unset, current: _T) -> _T:
+    return current if isinstance(value, Unset) else value
+
+
 def _link_chats(conn: sqlite3.Connection, subscription_id: int, refs: Sequence[ChatRef]) -> None:
     for ref in refs:
         kind, value = ref_to_row(ref)
         chat_id = ref.id if isinstance(ref, ChatId) else None
         conn.execute("INSERT OR IGNORE INTO chats (kind, value, chat_id) VALUES (?, ?, ?)", (kind, value, chat_id))
+        # A chat can come both by name and from a folder, hence OR IGNORE.
         conn.execute(
-            "INSERT INTO subscription_chats (subscription_id, chat) "
+            "INSERT OR IGNORE INTO subscription_chats (subscription_id, chat) "
             "SELECT ?, id FROM chats WHERE kind = ? AND value = ?",
             (subscription_id, kind, value),
+        )
+        # The chats of a folder the scraper has already read; for any other chat this links nothing.
+        conn.execute(
+            "INSERT OR IGNORE INTO subscription_chats (subscription_id, chat) "
+            "SELECT ?, c.id FROM chats c JOIN chats p ON p.id = c.parent_id "
+            "WHERE p.kind = ? AND p.value = ? AND p.status = ?",
+            (subscription_id, kind, value, ChatStatus.EXPANDED.value),
         )
 
 

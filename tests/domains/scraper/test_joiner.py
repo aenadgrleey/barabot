@@ -114,7 +114,7 @@ def run(db, client):
 
 
 def test_joins_every_kind_of_chat_and_watches_it(db):
-    subscriptions.add(
+    subscriptions.save(
         db,
         user_id=USER,
         author="a",
@@ -141,7 +141,7 @@ def test_joins_every_kind_of_chat_and_watches_it(db):
 
 
 def test_already_a_member_counts_as_joined(db):
-    subscriptions.add(db, user_id=USER, author="a", query="q", chats=["@flats", "https://t.me/+abc"])
+    subscriptions.save(db, user_id=USER, author="a", query="q", chats=["@flats", "https://t.me/+abc"])
     client = FakeClient()
     client.member = {111, 222}
     run(db, client)
@@ -150,10 +150,10 @@ def test_already_a_member_counts_as_joined(db):
 
 
 def test_missing_chats_fail_and_requests_wait(db):
-    subscriptions.add(
+    subscriptions.save(
         db, user_id=USER, author="a", query="q", chats=["@nosuchchat", "https://t.me/+gone", "-1000000000999"]
     )
-    subscriptions.add(db, user_id=USER, author="b", query="q", chats=["@flats"])
+    subscriptions.save(db, user_id=USER, author="b", query="q", chats=["@flats"])
     client = FakeClient()
     client.approval_needed = {111}
     tried, joined = run(db, client)
@@ -170,7 +170,7 @@ def test_missing_chats_fail_and_requests_wait(db):
 
 
 def test_requested_chat_is_joined_once_approved(db):
-    subscriptions.add(db, user_id=USER, author="a", query="q", chats=["@flats"])
+    subscriptions.save(db, user_id=USER, author="a", query="q", chats=["@flats"])
     client = FakeClient()
     client.approval_needed = {111}
     run(db, client)
@@ -186,14 +186,14 @@ def test_requested_chat_is_joined_once_approved(db):
 
 
 def test_only_chats_of_active_subscriptions_are_joined(db):
-    sub_id = subscriptions.add(db, user_id=USER, author="a", query="q", chats=["@flats"])
+    sub_id = subscriptions.save(db, user_id=USER, author="a", query="q", chats=["@flats"]).id
     subscriptions.deactivate(db, sub_id, user_id=USER)
     assert run(db, FakeClient())[0] == 0
     assert chats(db)["username:flats"][0] == "pending"
 
 
 def test_flood_wait_stops_the_round_and_keeps_the_chat_pending(db):
-    subscriptions.add(db, user_id=USER, author="a", query="q", chats=["@flats"])
+    subscriptions.save(db, user_id=USER, author="a", query="q", chats=["@flats"])
     client = FakeClient()
     client.flood = True
     with pytest.raises(errors.FloodWaitError):
@@ -202,14 +202,14 @@ def test_flood_wait_stops_the_round_and_keeps_the_chat_pending(db):
 
 
 def test_joined_chats_are_watched_after_a_restart(db):
-    subscriptions.add(db, user_id=USER, author="a", query="q", chats=["@flats"])
+    subscriptions.save(db, user_id=USER, author="a", query="q", chats=["@flats"])
     run(db, FakeClient())
     assert joined_chat_ids(db) == {-1000000000111}
 
 
 def test_folder_link_expands_into_its_channels_once(db):
-    subscriptions.add(db, user_id=USER, author="a", query="q", chats=["https://t.me/addlist/Flats_2026"])
-    subscriptions.add(db, user_id=USER + 1, author="b", query="q", chats=["t.me/addlist/Flats_2026"])
+    subscriptions.save(db, user_id=USER, author="a", query="q", chats=["https://t.me/addlist/Flats_2026"])
+    subscriptions.save(db, user_id=USER + 1, author="b", query="q", chats=["t.me/addlist/Flats_2026"])
     client = FakeClient()
     client.folders["Flats_2026"] = folder(
         "Flats folder",
@@ -251,7 +251,7 @@ def test_folder_link_expands_into_its_channels_once(db):
 
 
 def test_folder_the_account_already_added_takes_its_title_from_the_accounts_folders(db):
-    subscriptions.add(db, user_id=USER, author="a", query="q", chats=["https://t.me/addlist/Mine"])
+    subscriptions.save(db, user_id=USER, author="a", query="q", chats=["https://t.me/addlist/Mine"])
     client = FakeClient()
     client.folders["Mine"] = types.chatlists.ChatlistInviteAlready(
         filter_id=7, missing_peers=[], already_peers=[], chats=[channel(111, "Flats", megagroup=True)], users=[]
@@ -267,7 +267,7 @@ def test_folder_the_account_already_added_takes_its_title_from_the_accounts_fold
 
 
 def test_folder_telegram_rejects_fails_without_raising(db, caplog):
-    subscriptions.add(db, user_id=USER, author="a", query="q", chats=["t.me/addlist/Gone"])
+    subscriptions.save(db, user_id=USER, author="a", query="q", chats=["t.me/addlist/Gone"])
 
     with caplog.at_level(logging.WARNING):
         tried, joined = run(db, FakeClient())
@@ -280,7 +280,7 @@ def test_folder_telegram_rejects_fails_without_raising(db, caplog):
 
 
 def test_folder_unexpected_error_propagates(db):
-    subscriptions.add(db, user_id=USER, author="a", query="q", chats=["t.me/addlist/Busy"])
+    subscriptions.save(db, user_id=USER, author="a", query="q", chats=["t.me/addlist/Busy"])
     client = FakeClient()
     client.folder_error = errors.RPCError(None, "INTERNAL")
 
@@ -292,7 +292,7 @@ def test_folder_unexpected_error_propagates(db):
 
 
 def test_folder_without_channels_fails(db, caplog):
-    subscriptions.add(db, user_id=USER, author="a", query="q", chats=["t.me/addlist/Empty"])
+    subscriptions.save(db, user_id=USER, author="a", query="q", chats=["t.me/addlist/Empty"])
     client = FakeClient()
     client.folders["Empty"] = folder("Empty folder", types.ChannelForbidden(id=555, access_hash=1, title="Secret"))
 
@@ -305,7 +305,7 @@ def test_folder_without_channels_fails(db, caplog):
 
 
 def test_service_joins_until_stopped(db):
-    subscriptions.add(db, user_id=USER, author="a", query="q", chats=["@flats"])
+    subscriptions.save(db, user_id=USER, author="a", query="q", chats=["@flats"])
     joiner = JoinerService(ChatJoiner(db, FakeClient(), db.parent / "photos"))
 
     async def scenario():
@@ -336,7 +336,7 @@ def _mark_joined_without_title(db, value, days_ago):
 
 def test_joined_chat_without_details_gets_them_looked_up(db):
     # Older code marked WATCH_CHATS joined without asking Telegram, so they had no title.
-    subscriptions.add(db, user_id=USER, author="a", query="q", chats=["-1000000000333"])
+    subscriptions.save(db, user_id=USER, author="a", query="q", chats=["-1000000000333"])
     _mark_joined_without_title(db, "-1000000000333", days_ago=3)
     client = FakeClient()
 
@@ -350,7 +350,7 @@ def test_joined_chat_without_details_gets_them_looked_up(db):
 
 
 def test_failed_details_lookup_keeps_the_chat_joined_and_waits(db):
-    subscriptions.add(db, user_id=USER, author="a", query="q", chats=["-1000000000555"])
+    subscriptions.save(db, user_id=USER, author="a", query="q", chats=["-1000000000555"])
     _mark_joined_without_title(db, "-1000000000555", days_ago=3)
     client = FakeClient()  # does not know chat 555
 
@@ -369,7 +369,7 @@ def details(db, value):
 
 
 def test_details_bring_the_username_and_the_photo(db):
-    subscriptions.add(db, user_id=USER, author="a", query="q", chats=["https://t.me/+abc", "-1000000000333"])
+    subscriptions.save(db, user_id=USER, author="a", query="q", chats=["https://t.me/+abc", "-1000000000333"])
     client = FakeClient()
     client.invites["abc"] = channel(222, "Private", photo=9001, megagroup=True, username="Private_Flats")
     # Collectible usernames come as a list; the active one is shown.
@@ -389,7 +389,7 @@ def test_details_bring_the_username_and_the_photo(db):
 
 
 def test_details_are_refreshed_and_a_photo_is_downloaded_once(db):
-    subscriptions.add(db, user_id=USER, author="a", query="q", chats=["@flats"])
+    subscriptions.save(db, user_id=USER, author="a", query="q", chats=["@flats"])
     client = FakeClient()
     client.usernames["flats"] = channel(111, "Flats", photo=7, megagroup=True, username="flats")
     run(db, client)
@@ -409,12 +409,12 @@ def test_details_are_refreshed_and_a_photo_is_downloaded_once(db):
 
 def test_adding_a_folder_later_links_the_chats_already_watched(db):
     # The chats were named one by one before; the folder link names the same chats.
-    sub_id = subscriptions.add(db, user_id=USER, author="a", query="q", chats=["@flats"])
+    sub_id = subscriptions.save(db, user_id=USER, author="a", query="q", chats=["@flats"]).id
     client = FakeClient()
     client.usernames["flats"] = channel(111, "Flats", megagroup=True, username="flats")
     run(db, client)
     client.folders["Flats_2026"] = folder("Flats folder", channel(111, "Flats", megagroup=True, username="flats"))
-    subscriptions.update(db, sub_id, user_id=USER, chats=["@flats", "t.me/addlist/Flats_2026"])
+    subscriptions.save(db, subscription_id=sub_id, user_id=USER, chats=["@flats", "t.me/addlist/Flats_2026"])
 
     run(db, client)
 

@@ -338,7 +338,7 @@ def _subscription_command(args: argparse.Namespace) -> int:
     db.migrate(path)
     if args.subscription_cmd == "add":
         try:
-            sub_id = subscriptions.add(
+            row = subscriptions.save(
                 path,
                 user_id=args.user,
                 author=args.author,
@@ -349,7 +349,8 @@ def _subscription_command(args: argparse.Namespace) -> int:
         except ValueError as exc:
             print(f"subscription not created: {exc}", file=sys.stderr)
             return 2
-        print(f"subscription {sub_id} created")
+        assert row is not None, "a new subscription is always saved"
+        print(f"subscription {row.id} created")
         return 0
     if args.subscription_cmd == "list":
         for row in subscriptions.list_all(path):

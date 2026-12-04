@@ -178,7 +178,7 @@ def test_joins_the_chats_prod_reads_and_fails_the_rest(stage, prod, tmp_path) ->
     put_chat(prod.db_path, "username", "flats", "joined", FLATS, title="Flats", username="Flats", photo="77.jpg")
     put_chat(prod.db_path, "invite", "abc", "joined", JOBS, title="Jobs", username="praguejobs")
     put_chat(prod.db_path, "username", "pending", "requested")
-    subscriptions.add(
+    subscriptions.save(
         stage.db_path, user_id=USER, author="a", query="q", chats=["@flats", "@praguejobs", "@pending", "@unknown"]
     )
     photos = stage.media_dir / "chat-photos"
@@ -197,7 +197,7 @@ def test_joins_the_chats_prod_reads_and_fails_the_rest(stage, prod, tmp_path) ->
 
 
 def test_a_chat_prod_joins_later_is_joined_on_the_next_round(stage, prod) -> None:
-    subscriptions.add(stage.db_path, user_id=USER, author="a", query="q", chats=["@flats"])
+    subscriptions.save(stage.db_path, user_id=USER, author="a", query="q", chats=["@flats"])
     joiner = MirrorJoiner(stage.db_path, prod, stage.media_dir / "chat-photos")
     asyncio.run(joiner.run_once())
     assert stage_chats(stage)["username:flats"][0] == "failed"
@@ -215,7 +215,7 @@ def test_a_folder_gets_the_children_prod_expanded(stage, prod) -> None:
     folder = put_chat(prod.db_path, "list", "slug1", "expanded", title="Prague")
     put_chat(prod.db_path, "username", "flats", "joined", FLATS, title="Flats", parent_id=folder)
     put_chat(prod.db_path, "id", str(JOBS), "joined", JOBS, title="Jobs", parent_id=folder)
-    sub = subscriptions.add(stage.db_path, user_id=USER, author="a", query="q", chats=["t.me/addlist/slug1"])
+    sub = subscriptions.save(stage.db_path, user_id=USER, author="a", query="q", chats=["t.me/addlist/slug1"]).id
     joiner = MirrorJoiner(stage.db_path, prod, stage.media_dir / "chat-photos")
 
     asyncio.run(joiner.run_once())

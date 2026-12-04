@@ -13,7 +13,8 @@ with a `ChatStatus`; adapters decide how to show them. A new chat starts
 unknown chat shows up as `failed` in `list_subscriptions`, not as an
 error here.
 
-Partial updates use `UNSET` for "keep this field". `None` is a value only
+`save_subscription` both creates and changes, so every interface saves the
+same way. Changes use `UNSET` for "keep this field". `None` is a value only
 for `author_not`, where it removes the mirror role.
 """
 
@@ -24,7 +25,7 @@ from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from pathlib import Path
 
-from barabot.core.chats import ChatId, ChatRef, ChatStatus, Invite, Username
+from barabot.core.chats import ChatId, ChatRef, ChatStatus, Invite, Username, parse_chat
 from barabot.core.unset import UNSET, Unset
 from barabot.domains.bot import subscriptions
 from barabot.domains.bot.subscriptions import SubscriptionChat, SubscriptionRow
@@ -64,30 +65,6 @@ class BarabotApi:
     def __init__(self, db_path: Path) -> None:
         self._db_path = db_path
 
-    async def add_subscription(
-        self,
-        user_id: int,
-        *,
-        author: str,
-        query: str,
-        chats: Sequence[str],
-        author_not: str | None = None,
-    ) -> SubscriptionRow:
-        """Create a subscription. `chats` are @usernames, t.me links or marked chat IDs."""
-        with _invalid_request():
-            sub_id = await asyncio.to_thread(
-                subscriptions.add,
-                self._db_path,
-                user_id=user_id,
-                author=author,
-                author_not=author_not,
-                query=query,
-                chats=chats,
-            )
-        row = await asyncio.to_thread(subscriptions.get, self._db_path, sub_id, user_id=user_id)
-        assert row is not None, "a subscription just created is active"
-        return row
-
     async def list_subscriptions(self, user_id: int) -> list[SubscriptionRow]:
         """The user's active subscriptions, oldest first, with the status of each chat."""
         return await asyncio.to_thread(subscriptions.list_all, self._db_path, user_id=user_id, active_only=True)
@@ -98,34 +75,56 @@ class BarabotApi:
             raise SubscriptionNotFound(subscription_id)
         return row
 
-    async def update_subscription(
+    async def save_subscription(
         self,
         user_id: int,
-        subscription_id: int,
+        subscription_id: int | None = None,
         *,
         author: str | Unset = UNSET,
         author_not: str | None | Unset = UNSET,
         query: str | Unset = UNSET,
         chats: Sequence[str] | Unset = UNSET,
     ) -> SubscriptionRow:
-        """Change the given fields; `chats` replaces the whole list.
+        """Create a subscription, or change the one with `subscription_id`.
 
-        A changed author, author_not or query bumps `revision`; chats alone do not.
+        A new subscription needs author, query and chats: @usernames, t.me
+        links or marked chat IDs. For an existing one UNSET keeps a field and
+        `chats` replaces the whole list. A changed author, author_not or query
+        bumps `revision`; chats alone do not.
         """
         with _invalid_request():
             row = await asyncio.to_thread(
-                subscriptions.update,
+                subscriptions.save,
                 self._db_path,
-                subscription_id,
                 user_id=user_id,
+                subscription_id=subscription_id,
                 author=author,
                 author_not=author_not,
                 query=query,
                 chats=chats,
             )
         if row is None:
+            assert subscription_id is not None, "only a change can miss its subscription"
             raise SubscriptionNotFound(subscription_id)
         return row
+
+    async def remove_chat(self, user_id: int, subscription_id: int, chat: str) -> SubscriptionRow:
+        """Stop reading one chat the user named, with the chats its folder brought in.
+
+        A chat that is not in the subscription is already removed. The last chat cannot go:
+        remove the subscription instead.
+        """
+        row = await self.get_subscription(user_id, subscription_id)
+        with _invalid_request():
+            ref = parse_chat(chat)
+        named = subscriptions.named_chats(row)
+        if ref not in named:
+            return row
+        if len(named) == 1:
+            raise InvalidRequest("a subscription needs at least one chat; remove the subscription instead")
+        return await self.save_subscription(
+            user_id, subscription_id, chats=[str(other) for other in named if other != ref]
+        )
 
     async def remove_subscription(self, user_id: int, subscription_id: int) -> None:
         removed = await asyncio.to_thread(subscriptions.deactivate, self._db_path, subscription_id, user_id=user_id)
