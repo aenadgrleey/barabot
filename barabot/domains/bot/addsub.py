@@ -22,7 +22,8 @@ change the texts, add chats or tap chats away, the same as when adding.
 
 Every request to the drafter is kept in `draft_turns`, and Save links the
 session's turns to the subscription, so a finding the user dislikes can be
-traced back to the words its subscription was drafted from.
+traced back to the words its subscription was drafted from. Each step
+records a `draft.*` event with the same session, see barabot/core/events.py.
 
 Only the newest bot message of a draft has working buttons: the flow
 clears the previous keyboard whenever it sends a new one, and a button on
@@ -47,6 +48,7 @@ from pathlib import Path
 from typing import Protocol
 
 from barabot.api import ApiError, BarabotApi, SubscriptionNotFound
+from barabot.core import events
 from barabot.core.chats import parse_chat
 from barabot.domains.bot import drafts, language
 from barabot.domains.bot.drafter import MAX_MESSAGE, Drafter, DraftFailed, Proposal, Question
@@ -174,6 +176,7 @@ class AddSubFlow:
             if old is not None and old.keyboard_msg_id is not None:
                 await self._screen.clear_keyboard(user_id, old.keyboard_msg_id)
             draft = Draft(user_id, "describe", session=drafts.new_session())
+            await self._event(draft, "draft.started", described=bool(text.strip()))
             if text.strip():
                 await self._save(draft)  # a failed first request still leaves the draft to answer
                 await self._describe(draft, text.strip(), t)
@@ -207,6 +210,7 @@ class AddSubFlow:
                 subscription_id=row.id,
                 session=drafts.new_session(),
             )
+            await self._event(draft, "draft.started", described=False)
             message_id = await self._screen.send(
                 user_id,
                 proposal_text(Proposal(row.author, row.author_not, row.query), t, _title(draft, t))
@@ -235,9 +239,11 @@ class AddSubFlow:
             t = await self._texts(user_id)
             draft = await self._get(user_id)
             if draft is None or draft.keyboard_msg_id != message_id:
+                await self._stale(user_id)
                 await self._screen.clear_keyboard(user_id, message_id)
                 return t.stale
             if data == CANCEL:
+                await self._event(draft, "draft.cancelled", stage=draft.stage)
                 await asyncio.to_thread(drafts.delete, self._db_path, user_id)
                 await self._screen.clear_keyboard(user_id, message_id)
                 cancelled = t.cancelled if draft.subscription_id is None else t.edit_cancelled
@@ -245,6 +251,7 @@ class AddSubFlow:
                 return None
             proposal = _proposal(draft)
             if data == CONFIRM and draft.stage == "proposed" and proposal is not None:
+                await self._event(draft, "draft.confirmed")
                 await self._screen.edit(
                     user_id, message_id, proposal_text(proposal, t, _title(draft, t)) + "\n\n" + t.confirmed
                 )
@@ -256,6 +263,7 @@ class AddSubFlow:
                 return await self._toggle(draft, message_id, data.removeprefix(CHAT), t)
             if data == SAVE and draft.stage == "chats" and proposal is not None:
                 return await self._finish(draft, proposal, message_id, t)
+            await self._stale(user_id)
             await self._screen.clear_keyboard(user_id, message_id)
             return t.stale
 
@@ -301,6 +309,10 @@ class AddSubFlow:
 
     async def _add_chats(self, draft: Draft, text: str, t: Texts) -> None:
         found, bad = extract_chats(text)
+        picked = len(dict.fromkeys([*draft.chats, *found]))
+        await self._event(
+            draft, "draft.chats_sent", found=len(found), unreadable=len(bad), chats=min(picked, MAX_CHATS)
+        )
         if not found and not bad:
             await self._screen.send(draft.user_id, t.not_found)
             return
@@ -324,10 +336,12 @@ class AddSubFlow:
         else:
             recent = next((str(c.ref) for c in await self._recent(draft.user_id) if chat_key(str(c.ref)) == key), None)
             if recent is None:
+                await self._stale(draft.user_id)
                 return t.stale
             if len(draft.chats) >= MAX_CHATS:
                 return t.too_many.format(max=MAX_CHATS)
             chats = (*draft.chats, recent)
+        await self._event(draft, "draft.chat_tapped", picked=picked is None)
         draft = replace(draft, chats=chats)
         text, keyboard = await self._chats_screen(draft, t)
         await self._screen.edit(draft.user_id, message_id, text, keyboard)
@@ -357,6 +371,7 @@ class AddSubFlow:
         except ApiError as exc:
             await self._screen.send(user_id, t.save_failed.format(error=exc))
             return None
+        await self._event(draft, "draft.saved", subscription_id=row.id, chats=len(draft.chats))
         await asyncio.to_thread(drafts.link_turns, self._db_path, draft.session, row.id)
         await asyncio.to_thread(drafts.delete, self._db_path, user_id)
         await self._screen.clear_keyboard(user_id, message_id)
@@ -395,6 +410,22 @@ class AddSubFlow:
             error=error,
             **fields,
         )
+
+    async def _event(self, draft: Draft, name: str, *, subscription_id: int | None = None, **props: object) -> None:
+        """A draft.* event, with the draft's session and whether it adds or edits."""
+        await events.arecord(
+            self._db_path,
+            draft.user_id,
+            "bot",
+            name,
+            subscription_id=subscription_id or draft.subscription_id,
+            session=draft.session,
+            mode="add" if draft.subscription_id is None else "edit",
+            **props,
+        )
+
+    async def _stale(self, user_id: int) -> None:
+        await events.arecord(self._db_path, user_id, "bot", "bot.stale_button", flow="addsub")
 
     async def _chats_screen(self, draft: Draft, t: Texts, note: str = "") -> tuple[str, Keyboard]:
         recent = await self._recent(draft.user_id)

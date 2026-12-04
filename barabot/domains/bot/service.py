@@ -54,6 +54,7 @@ from telethon.tl.types import (
 
 from barabot.api import BarabotApi
 from barabot.core.config import Config
+from barabot.core.events import arecord
 from barabot.domains.bot import language, reach
 from barabot.domains.bot.addsub import PREFIX, AddSubFlow, Callback, Keyboard, WebApp
 from barabot.domains.bot.client import TelethonSender
@@ -70,6 +71,7 @@ LANG_PREFIX = "lang:"  # + a language code
 _COMMAND = re.compile(r"^/(\w+)(?:@\w+)?(?:\s+(.*))?$", re.DOTALL)
 _EDIT_START = re.compile(r"editsub-(\d+)")
 _SUBSCRIPTION_ID = re.compile(r"#?(\d+)")
+_COMMANDS = ("start", "addsub", "editsub", "removesub", "mcp", "lang")
 
 
 def mcp_text(cfg: Config, t: Texts) -> str:
@@ -138,7 +140,7 @@ class BotService:
         self.client = bot.client
         self._menu_url = menu_url
         self._screen = TelethonScreen(bot)
-        api = BarabotApi(cfg.db_path)
+        api = BarabotApi(cfg.db_path, surface="bot")
         self.addsub = AddSubFlow(cfg.db_path, api, drafter, self._screen, menu_url)
         self.removesub = RemoveSubFlow(cfg.db_path, api, self._screen, menu_url)
 
@@ -205,13 +207,18 @@ class BotService:
         command = _COMMAND.match(text)
         if command is None:
             if not await self.addsub.on_text(user_id, text):
+                await self._record(user_id, "bot.text")
                 await self._send(user_id, t.hint)
             return
         name, rest = command.group(1).lower(), (command.group(2) or "").strip()
+        edit = _EDIT_START.fullmatch(rest) if name == "start" else None
+        props: dict[str, object] = {"command": name if name in _COMMANDS else "other", "arg": bool(rest)}
+        if name == "start" and rest:
+            props["payload"] = "addsub" if rest == "addsub" else "editsub" if edit else "other"
+        await self._record(user_id, "bot.command", **props)
         if name == "start":
             # Start (or unblocking and pressing Start) means the bot can write again.
             await asyncio.to_thread(reach.mark_reachable, self.cfg.db_path, user_id)
-            edit = _EDIT_START.fullmatch(rest)
             if rest == "addsub":
                 await self.addsub.start(user_id)
             elif edit:
@@ -236,6 +243,7 @@ class BotService:
                 await self._screen.send(user_id, t.lang_ask, language_keyboard(lang))
             else:
                 await self.choose_language(user_id, chosen)
+                await self._record(user_id, "language.chosen", lang=chosen)
                 await self._send(user_id, texts(chosen).lang_set)
         else:
             await self._send(user_id, t.welcome)
@@ -247,6 +255,7 @@ class BotService:
             await self._screen.clear_keyboard(user_id, message_id)
             return
         await self.choose_language(user_id, chosen)
+        await self._record(user_id, "language.chosen", lang=chosen)
         await self._screen.edit(user_id, message_id, texts(chosen).lang_set)
 
     async def follow_telegram(self, user_id: int, lang_code: str | None) -> Lang:
@@ -312,6 +321,9 @@ class BotService:
             return texts(await asyncio.to_thread(language.get, self.cfg.db_path, user_id)).error
         except Exception:
             return EN.error
+
+    async def _record(self, user_id: int, name: str, **props: object) -> None:
+        await arecord(self.cfg.db_path, user_id, "bot", name, subscription_id=None, **props)
 
     async def _send(self, user_id: int, text: str) -> None:
         await self.client.send_message(user_id, text, parse_mode=None, link_preview=False)

@@ -12,7 +12,7 @@ RENT = {"author": "сдаёт жильё", "author_not": "ищет жильё", 
 def api(tmp_path):
     path = tmp_path / "barabot.sqlite"
     migrate(path)
-    return BarabotApi(path)
+    return BarabotApi(path, surface="mcp")
 
 
 def run(coro):

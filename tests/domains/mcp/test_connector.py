@@ -20,6 +20,7 @@ from barabot.domains.bot import reach, subscriptions
 from barabot.domains.bot.notifier import Undeliverable
 from barabot.domains.mcp.server import CALLBACK_PATH, build_app, login_bot_mismatch
 from barabot.domains.mcp.telegram_login import ISSUER, JWKS_URI, TelegramLogin, TelegramLoginError, TelegramUser
+from tests.core.test_events import events_of
 
 PUBLIC = "https://barabot.example"
 BOT_ID = "777000"
@@ -225,6 +226,20 @@ def test_full_flow_logs_in_through_telegram_and_manages_own_subscriptions(client
     call_tool(client, access, "remove_subscription", {"subscription_id": sub["id"]})
     gone = call_tool(client, access, "remove_subscription", {"subscription_id": sub["id"]})
     assert gone["isError"] is True
+
+    # Every call is an event; only the writes that went through add subscription.*.
+    assert [(e["surface"], e["name"], e["props"].get("tool")) for e in events_of(db, USER_ID)] == [
+        ("mcp", "mcp.connected", None),
+        ("mcp", "mcp.tool", "add_subscription"),
+        ("mcp", "subscription.created", None),
+        ("mcp", "mcp.tool", "update_subscription"),
+        ("mcp", "subscription.updated", None),
+        ("mcp", "mcp.tool", "list_subscriptions"),
+        ("mcp", "mcp.tool", "add_subscription"),
+        ("mcp", "mcp.tool", "remove_subscription"),
+        ("mcp", "subscription.removed", None),
+        ("mcp", "mcp.tool", "remove_subscription"),
+    ]
 
 
 def test_code_is_single_use_and_refresh_rotates(client):

@@ -15,7 +15,8 @@ decided listing version, `subscription_revisions` the text of every
 subscription revision, and `draft_turns` every /addsub request to the
 drafter. `matches.decider` names the model that decided. `jev_usage` logs every
 decision-model request, Jev or SubQ, `draft_usage` every request that
-drafts a subscription, and `spend` charges both to users. The `oauth_*` tables
+drafts a subscription, and `spend` charges both to users. `events` records what users do, for
+analytics, see barabot/core/events.py. The `oauth_*` tables
 belong to the MCP connector. A `chats` row named by a folder link becomes
 `expanded`; the chats extracted from it are rows with `parent_id` set.
 
@@ -342,6 +343,21 @@ CREATE TABLE IF NOT EXISTS spend (
 CREATE INDEX IF NOT EXISTS spend_by_request ON spend (source, request_id);
 CREATE INDEX IF NOT EXISTS spend_by_user ON spend (user_id, at);
 CREATE INDEX IF NOT EXISTS spend_by_at ON spend (at);
+
+-- What users do, one row per action, kept forever; see barabot/core/events.py.
+--   at     UTC with milliseconds: datetime('now') has one-second resolution
+--   props  JSON object, the event's details as events.EVENTS lists them
+CREATE TABLE IF NOT EXISTS events (
+    id              INTEGER PRIMARY KEY,
+    at              TEXT    NOT NULL DEFAULT (strftime('%Y-%m-%d %H:%M:%f', 'now')),
+    user_id         INTEGER NOT NULL,
+    surface         TEXT    NOT NULL CHECK (surface IN ('bot', 'mcp', 'miniapp')),
+    name            TEXT    NOT NULL,
+    subscription_id INTEGER,
+    props           TEXT    NOT NULL DEFAULT '{{}}'
+);
+CREATE INDEX IF NOT EXISTS events_by_name ON events (name, at);
+CREATE INDEX IF NOT EXISTS events_by_user ON events (user_id, at);
 """
 
 # Columns added after a table first shipped: CREATE TABLE IF NOT EXISTS

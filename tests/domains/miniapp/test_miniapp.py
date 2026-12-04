@@ -15,6 +15,7 @@ from barabot.domains.mcp import server as mcp
 from barabot.domains.mcp.telegram_login import TelegramLogin
 from barabot.domains.miniapp import init_data
 from barabot.domains.miniapp.routes import PATH, build_app, page_url
+from tests.core.test_events import events_of
 
 PUBLIC = "https://barabot.example"
 TOKEN = "777000:bot-secret"
@@ -90,7 +91,7 @@ def client(db, bot_language):
     async def bot_link() -> str:
         return "https://t.me/barabot_test_bot"
 
-    app = build_app(BarabotApi(db), db, db.parent / "photos", TOKEN, bot_link, bot_language)
+    app = build_app(BarabotApi(db, surface="miniapp"), db, db.parent / "photos", TOKEN, bot_link, bot_language)
     with TestClient(app, base_url=PUBLIC) as test_client:
         yield test_client
 
@@ -128,6 +129,10 @@ def test_the_page_follows_the_telegram_app_until_the_user_picks_a_language(clien
 
     response = client.post("/api/language", headers=russian_app, json={"language": "en"})
     assert response.status_code == 200 and response.json() == {"language": "en"}
+    assert [(e["surface"], e["name"], e["props"]) for e in events_of(db, USER_ID)] == [
+        ("miniapp", "miniapp.opened", {}),
+        ("miniapp", "language.chosen", {"lang": "en"}),
+    ]
     assert language.get(db, USER_ID) == "en"
     assert bot_language.menus[-1] == (USER_ID, "en")
     assert client.get("/api/subscriptions", headers=russian_app).json()["language"] == "en"
@@ -261,7 +266,12 @@ def test_served_under_app_next_to_the_mcp_connector(db):
     login = TelegramLogin("777000", "secret", PUBLIC + mcp.CALLBACK_PATH)
     app = compose(
         [
-            (PATH, build_app(BarabotApi(db), db, db.parent / "photos", TOKEN, Bot().link, BotLanguage(db))),
+            (
+                PATH,
+                build_app(
+                    BarabotApi(db, surface="miniapp"), db, db.parent / "photos", TOKEN, Bot().link, BotLanguage(db)
+                ),
+            ),
             ("", mcp.build_app(db, login, Bot(), PUBLIC, port=8765)),
         ]
     )

@@ -207,7 +207,12 @@ def _build_services(
                 (
                     miniapp.PATH,
                     miniapp.build_app(
-                        BarabotApi(cfg.db_path), cfg.db_path, chat_photos, _bot_token(cfg), bot.link, bot_service
+                        BarabotApi(cfg.db_path, surface="miniapp"),
+                        cfg.db_path,
+                        chat_photos,
+                        _bot_token(cfg),
+                        bot.link,
+                        bot_service,
                     ),
                 ),
                 ("", build_connector(cfg, cfg.db_path, bot)),  # the root: OAuth metadata lives in /.well-known

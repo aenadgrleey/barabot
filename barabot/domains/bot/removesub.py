@@ -19,6 +19,7 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from barabot.api import BarabotApi, SubscriptionNotFound, SubscriptionRow
+from barabot.core import events
 from barabot.domains.bot import language
 from barabot.domains.bot.addsub import Callback, Keyboard, Screen, WebApp
 from barabot.domains.bot.subscriptions import named_chats
@@ -75,6 +76,7 @@ class RemoveSubFlow:
         if search:
             by_id = [row for row in rows if search.removeprefix("#") == str(row.id)]
             rows = by_id or [row for row in rows if matches(row, search.split())]
+        await self._event(user_id, "removesub.listed", search=bool(search), found=len(rows))
         if not rows:
             text = t.remove_no_match.format(search=search) if search else t.remove_none
             await self._screen.send(user_id, text, [[WebApp(t.open_subscriptions, self._miniapp_url)]])
@@ -91,19 +93,23 @@ class RemoveSubFlow:
         """A tap on a list or a confirmation. Returns a short notice for the tap, if any."""
         t = await self._texts(user_id)
         if data == CLOSE:
+            await self._event(user_id, "removesub.closed")
             await self._screen.edit(user_id, message_id, t.remove_closed)
             return None
         action, _, raw_id = data.removeprefix(PREFIX).partition(":")
         if not raw_id.isdigit() or action not in ("pick", "del", "keep"):
+            await self._event(user_id, "bot.stale_button", flow="removesub")
             await self._screen.clear_keyboard(user_id, message_id)
             return t.stale
         subscription_id = int(raw_id)
         if action == "keep":
+            await self._event(user_id, "removesub.kept", subscription_id=subscription_id)
             await self._screen.edit(user_id, message_id, t.remove_kept.format(id=subscription_id))
             return None
         try:
             if action == "pick":
                 row = await self._api.get_subscription(user_id, subscription_id)
+                await self._event(user_id, "removesub.picked", subscription_id=subscription_id)
                 await self._screen.edit(user_id, message_id, *confirmation(row, t))
                 return None
             await self._api.remove_subscription(user_id, subscription_id)
@@ -112,6 +118,9 @@ class RemoveSubFlow:
             return None
         await self._screen.edit(user_id, message_id, t.remove_done.format(id=subscription_id))
         return None
+
+    async def _event(self, user_id: int, name: str, *, subscription_id: int | None = None, **props: object) -> None:
+        await events.arecord(self._db_path, user_id, "bot", name, subscription_id=subscription_id, **props)
 
     async def _texts(self, user_id: int) -> Texts:
         return texts(await asyncio.to_thread(language.get, self._db_path, user_id))

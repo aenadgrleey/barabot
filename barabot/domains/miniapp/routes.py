@@ -39,6 +39,7 @@ from starlette.responses import FileResponse, HTMLResponse, JSONResponse, Respon
 from starlette.routing import Route
 
 from barabot.api import BarabotApi, InvalidRequest, SubscriptionNotFound, SubscriptionRow
+from barabot.core import events
 from barabot.core.db import connect
 from barabot.domains.bot import language, reach
 from barabot.domains.bot.language import Lang
@@ -121,6 +122,7 @@ def build_app(
             user = _user(request, bot_token)
         except init_data.InvalidInitData as exc:
             return JSONResponse({"error": str(exc)}, status_code=401)
+        await events.arecord(db_path, user.id, "miniapp", "miniapp.opened")
         lang = await bot_language.follow_telegram(user.id, user.language_code)
         rows = await api.list_subscriptions(user.id)
         blocked = await asyncio.to_thread(reach.unreachable_reason, db_path, user.id) is not None
@@ -146,6 +148,7 @@ def build_app(
         if lang is None:
             return JSONResponse({"error": "language must be one of " + ", ".join(language.LANGS)}, status_code=400)
         await bot_language.choose_language(user.id, lang)
+        await events.arecord(db_path, user.id, "miniapp", "language.chosen", lang=lang)
         return JSONResponse({"language": lang})
 
     async def remove(request: Request) -> Response:
