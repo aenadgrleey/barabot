@@ -147,14 +147,24 @@ def _build_matching(cfg: Config, budget: Budget) -> tuple[Decider, PhotoDownload
 
 
 def _build_drafter(cfg: Config, budget: Budget) -> ModelDrafter:
-    """The /addsub drafter. DRAFTER picks the provider, DRAFTER_MODEL the model on it."""
+    """The /addsub drafter, from DRAFTER, DRAFTER_MODEL, DRAFTER_REASONING and DRAFTER_MAX_TOKENS."""
     model: Model
     match cfg.drafter.name:
         case "openrouter":
-            model = OpenRouterModel(cfg.drafter.api_key, cfg.drafter.model)
+            model = OpenRouterModel(
+                cfg.drafter.api_key,
+                cfg.drafter.model,
+                reasoning=cfg.drafter.reasoning,
+                max_tokens=cfg.drafter.max_tokens,
+            )
         case name:  # config.load refuses any other name
             raise RuntimeError(f"No drafter named {name!r}")
-    log.info("Drafting subscriptions with %s on %s", model.name, cfg.drafter.name)
+    log.info(
+        "Drafting subscriptions with %s on %s, reasoning %s",
+        model.name,
+        cfg.drafter.name,
+        cfg.drafter.reasoning or "default",
+    )
     return ModelDrafter(model, budget)
 
 

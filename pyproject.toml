@@ -51,7 +51,7 @@ ignore = [
 ]
 
 [tool.pyright]
-include = ["barabot", "tests"]
+include = ["barabot", "tests", "bench"]
 typeCheckingMode = "standard"
 executionEnvironments = [
     # Tests pass fakes where the code expects real clients and configs.

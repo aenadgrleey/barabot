@@ -26,6 +26,7 @@ from barabot.domains.bot.addsub import (
 from barabot.domains.bot.drafter import (
     MAX_MESSAGE,
     MAX_QUERY,
+    PROMPT,
     SCHEMA,
     Completion,
     DraftFailed,
@@ -34,7 +35,7 @@ from barabot.domains.bot.drafter import (
     Proposal,
     Question,
     parse_answer,
-    system_prompt,
+    turns,
 )
 from barabot.domains.bot.drafter.openrouter import MODEL, OpenRouterModel, messages
 from barabot.domains.bot.drafts import Draft, Turn
@@ -149,11 +150,15 @@ def test_the_model_sees_the_draft_and_the_dialog_since_the_last_proposal():
     model = FakeModel(Completion(PROPOSAL_JSON, "m", 1, 1, 0))
     dialog = [Turn("user", "квартира"), Turn("assistant", "Снять или сдать?")]
     asyncio.run(ModelDrafter(model, NoBudget()).draft(USER, FLAT, dialog, "снять"))
-    [(system, turns, schema)] = model.calls
-    assert '"author": "сдаёт квартиру"' in system
-    assert turns == (*dialog, Turn("user", "снять"))
+    [(system, sent, schema)] = model.calls
+    assert system == PROMPT
+    [draft, *rest] = sent
+    assert (
+        draft.role == "user" and draft.text.startswith("Current draft: ") and '"author": "сдаёт квартиру"' in draft.text
+    )
+    assert rest == [*dialog, Turn("user", "снять")]
     assert schema == SCHEMA
-    assert "Current draft" not in system_prompt(None)
+    assert turns(None, dialog, "снять") == (*dialog, Turn("user", "снять"))
 
 
 @pytest.mark.parametrize(
@@ -257,7 +262,7 @@ def test_openrouter_asks_for_the_schema_and_reports_the_cost():
     assert body["messages"] == messages("system", turns)
     assert body["messages"][0] == {"role": "system", "content": "system"}
     assert body["messages"][-1] == {"role": "user", "content": "снять"}
-    assert body["reasoning"] == {"effort": "none"}
+    assert body["reasoning"] == {"effort": "minimal"}
     assert body["provider"] == {"require_parameters": True}
     assert body["response_format"]["json_schema"] == {"name": SCHEMA.name, "strict": True, "schema": SCHEMA.schema}
 
@@ -284,11 +289,17 @@ def test_openrouter_asks_for_the_configured_model_and_prices_only_known_ones():
         return httpx2.Response(200, json={"choices": [content], "usage": {"prompt_tokens": 1_000_000}})
 
     other = OpenRouterModel(
-        "k", "google/gemini-3-flash", client=httpx2.AsyncClient(transport=httpx2.MockTransport(handler))
+        "k",
+        "google/gemini-3-flash",
+        client=httpx2.AsyncClient(transport=httpx2.MockTransport(handler)),
+        reasoning="low",
+        max_tokens=4000,
     )
     assert other.name == "google/gemini-3-flash"
     completion = asyncio.run(other.complete("s", [Turn("user", "x")], SCHEMA))
     assert bodies[0]["model"] == completion.model == "google/gemini-3-flash"
+    assert bodies[0]["reasoning"] == {"effort": "low"}
+    assert bodies[0]["max_tokens"] == 4000
     assert completion.nano_usd == 0  # no usage.cost and no list price for this model
     default = asyncio.run(openrouter(handler).complete("s", [Turn("user", "x")], SCHEMA))
     assert (default.model, default.nano_usd) == (MODEL, 140_000_000)

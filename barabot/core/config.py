@@ -98,10 +98,13 @@ class DrafterConfig:
 
     name: str  # DRAFTER: the provider, "openrouter" (the default)
     model: str | None  # DRAFTER_MODEL: the model on that provider; None is the provider's default
+    reasoning: str | None  # DRAFTER_REASONING: the reasoning effort; None is the provider's default
+    max_tokens: int | None  # DRAFTER_MAX_TOKENS: output tokens, reasoning included; None is the provider's default
     api_key: str  # OPENROUTER_API_KEY for openrouter
 
 
 DRAFTER_KEYS = {"openrouter": "OPENROUTER_API_KEY"}
+REASONING_EFFORTS = ("none", "minimal", "low", "medium", "high")
 
 
 def _file_value(name: str, file: str, readme: str) -> str:
@@ -161,9 +164,17 @@ def _drafter() -> DrafterConfig:
     name = os.getenv("DRAFTER", "").strip() or "openrouter"
     if name not in DRAFTER_KEYS:
         raise RuntimeError(f"DRAFTER must be one of {', '.join(DRAFTER_KEYS)}, got {name!r}")
+    reasoning = os.getenv("DRAFTER_REASONING", "").strip().lower() or None
+    if reasoning is not None and reasoning not in REASONING_EFFORTS:
+        raise RuntimeError(f"DRAFTER_REASONING must be one of {', '.join(REASONING_EFFORTS)}, got {reasoning!r}")
+    raw_max_tokens = os.getenv("DRAFTER_MAX_TOKENS", "").strip()
+    if raw_max_tokens and not (raw_max_tokens.isdigit() and int(raw_max_tokens) > 0):
+        raise RuntimeError(f"DRAFTER_MAX_TOKENS must be a positive number, got {raw_max_tokens!r}")
     return DrafterConfig(
         name=name,
         model=os.getenv("DRAFTER_MODEL", "").strip() or None,
+        reasoning=reasoning,
+        max_tokens=int(raw_max_tokens) if raw_max_tokens else None,
         api_key=_file_value(DRAFTER_KEYS[name], "drafter.env", "Adding subscriptions in the bot"),
     )
 
