@@ -93,11 +93,18 @@ python -m barabot spend --days 7    # total, per day and per user
 
 One HTTP server serves every web part of barabot under one public HTTPS URL: the Mini App under `/app`, and the MCP connector at the root, where its OAuth metadata has to live. Each domain builds its own app; [barabot/core/web.py](barabot/core/web.py) only puts them under one URL.
 
-1. Publish the local port over HTTPS on port 443. Claude connects from Anthropic's servers and [cannot use a URL that names a port](https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp), so barabot refuses a `PUBLIC_URL` with one. On the server, with Tailscale Funnel: `tailscale funnel --bg --https=443 http://127.0.0.1:8765`, which makes `PUBLIC_URL=https://aenaut.ilish-leaffish.ts.net`.
+1. Publish the local port over HTTPS on port 443. Claude connects from Anthropic's servers and [cannot use a URL that names a port](https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp), so barabot refuses a `PUBLIC_URL` with one. On the server each installation has its own Tailscale node, so each has its own 443: a userspace `tailscaled` from [tailscaled-barabot@.service](packaging/systemd/tailscaled-barabot@.service), here the node `barabot`, which makes `PUBLIC_URL=https://barabot.ilish-leaffish.ts.net`:
+
+```bash
+cp packaging/systemd/tailscaled-barabot@.service /etc/systemd/system/ && systemctl daemon-reload && systemctl enable --now tailscaled-barabot@prod
+tailscale --socket=/run/tailscale-prod/tailscaled.sock up --hostname=barabot    # open the login link it prints
+tailscale --socket=/run/tailscale-prod/tailscaled.sock funnel --bg --https=443 http://127.0.0.1:8765
+```
+
 2. Write `config/web.env`:
 
 ```bash
-PUBLIC_URL=https://aenaut.ilish-leaffish.ts.net
+PUBLIC_URL=https://barabot.ilish-leaffish.ts.net
 WEB_PORT=8765
 ```
 
@@ -180,7 +187,7 @@ git push -f origin HEAD:stage     # stage is throwaway: force-push whatever you 
 
 Stage has its own bot token, database, subscriptions and spend, but no Telegram user session. `MIRROR_FROM=/opt/barabot` in its `config/.env` replaces the scraper and the joiner with [the mirror](barabot/domains/scraper/mirror.py): it copies prod's messages and photos out of prod's database every 10 seconds, and a subscription's chat is joined on stage when prod has joined it. A chat prod does not read fails with that reason in the Mini App, so add it to a prod subscription first. Stage never joins chats and never uses the user account. Its own subscriptions still go through the decider, so set a small `DECIDER_BUDGET_USD`. `MIRROR_FROM` is refused with `BARABOT_ENV=prod`.
 
-Port 443 of the server's own name belongs to prod, and claude.ai only connects to MCP servers on 443. So stage has its own Tailscale node, `barabot-stage`, run by a second `tailscaled` in userspace mode ([tailscaled-stage.service](packaging/systemd/tailscaled-stage.service)), and Funnel publishes `https://barabot-stage.ilish-leaffish.ts.net` on its port 443. The Mini App, the MCP connector and the Telegram login all work there as on prod.
+Port 443 of each name is one installation's, and claude.ai only connects to MCP servers on 443. So stage has its own Tailscale node, `barabot-stage`, from the same [tailscaled-barabot@.service](packaging/systemd/tailscaled-barabot@.service) as prod's, and Funnel publishes `https://barabot-stage.ilish-leaffish.ts.net` on its port 443. The Mini App, the MCP connector and the Telegram login all work there as on prod.
 
 | File in `/opt/barabot-stage/config` | Contents |
 | --- | --- |
@@ -200,7 +207,7 @@ mkdir -p -m 700 config data && cp /opt/barabot/config/{telegram,processor}.env c
 # write config/.env, drafter.env, web.env and mcp.env as above, then:
 .venv/bin/python -m barabot bot auth <debug bot token> && .venv/bin/python -m barabot run --check
 ln -s /opt/barabot-stage/packaging/deploy.sh /usr/local/bin/barabot-stage-deploy
-cp packaging/systemd/tailscaled-stage.service /etc/systemd/system/ && systemctl daemon-reload && systemctl enable --now tailscaled-stage
+systemctl enable --now tailscaled-barabot@stage
 tailscale --socket=/run/tailscale-stage/tailscaled.sock up --hostname=barabot-stage    # open the login link it prints
 tailscale --socket=/run/tailscale-stage/tailscaled.sock funnel --bg --https=443 http://127.0.0.1:8766
 cp packaging/systemd/barabot-stage{,-deploy}.service packaging/systemd/barabot-stage-deploy.timer /etc/systemd/system/
