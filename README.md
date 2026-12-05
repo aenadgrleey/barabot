@@ -197,14 +197,14 @@ git push -f origin HEAD:stage     # stage is throwaway: force-push whatever you 
 
 `barabot-stage-deploy.timer` runs the same [packaging/deploy.sh](packaging/deploy.sh): the script deploys the installation it lives in, so `/opt/barabot-stage` follows `origin/stage` and restarts `barabot-stage.service`, with the same check, rollback and journald messages, tagged `barabot-stage-deploy`. A commit without the mirror scraper is refused, so rebase old branches on dev first. By hand: `barabot-stage-deploy`, `barabot-stage-deploy --dry-run`, `barabot-stage-deploy REF`.
 
-Stage has its own bot token, database, subscriptions and spend, but no Telegram user session. `MIRROR_FROM=/opt/barabot` in its `config/.env` replaces the scraper and the joiner with [the mirror](barabot/domains/scraper/mirror.py): it copies prod's messages and photos out of prod's database every 10 seconds, and a subscription's chat is joined on stage when prod has joined it. A chat prod does not read fails with that reason in the Mini App, so add it to a prod subscription first. Stage never joins chats and never uses the user account. Its own subscriptions still go through the decider, so set a small `DECIDER_BUDGET_USD`. `MIRROR_FROM` is refused with `BARABOT_ENV=prod`.
+Stage has its own bot token, database, subscriptions and spend, but no Telegram user session. `MIRROR_FROM=/opt/barabot` in its `config/.env` replaces the scraper and the joiner with [the mirror](barabot/domains/scraper/mirror.py): it copies prod's messages and photos out of prod's database every 10 seconds, and a subscription's chat is joined on stage when prod has joined it. A chat prod does not read fails with that reason in the Mini App, so add it to a prod subscription first. Stage never joins chats and never uses the user account. Its own subscriptions go through the full pipeline, but with `DECIDER=mock` [the mock decider](barabot/domains/processor/mock.py) answers instead of a model: a subscription fits when every word of its query appears in the text. Stage then makes no decider requests and spends nothing, so prod stays the only installation that pays to decide a listing. `MIRROR_FROM` and `DECIDER=mock` are refused with `BARABOT_ENV=prod`.
 
 Port 443 of each name is one installation's, and claude.ai only connects to MCP servers on 443. So stage has its own Tailscale node, `barabot-stage`, from the same [tailscaled-barabot@.service](packaging/systemd/tailscaled-barabot@.service) as prod's, and Funnel publishes `https://barabot-stage.ilish-leaffish.ts.net` on its port 443. The Mini App, the MCP connector and the Telegram login all work there as on prod.
 
 | File in `/opt/barabot-stage/config` | Contents |
 | --- | --- |
-| `.env` | `BARABOT_ENV=develop`, `TELEGRAM_BACKEND=tgmux` (unused), `MIRROR_FROM=/opt/barabot`, `BACKFILL_HOURS`, `DECIDER_BUDGET_USD` |
-| `telegram.env`, `processor.env` | Copies of prod's: the same Telegram application and decider key |
+| `.env` | `BARABOT_ENV=develop`, `TELEGRAM_BACKEND=tgmux` (unused), `MIRROR_FROM=/opt/barabot`, `DECIDER=mock`, `BACKFILL_HOURS` |
+| `telegram.env`, `processor.env` | Copies of prod's: the same Telegram application, and the decider key for trying a real decider with `DECIDER=jev` |
 | `drafter.env` | An OpenRouter key for `/addsub` |
 | `web.env` | `PUBLIC_URL=https://barabot-stage.ilish-leaffish.ts.net`, `WEB_PORT=8766` |
 | `mcp.env` | The debug bot's Login Widget client ID and secret from @BotFather, with `https://barabot-stage.ilish-leaffish.ts.net/telegram/callback` in its Allowed URLs |

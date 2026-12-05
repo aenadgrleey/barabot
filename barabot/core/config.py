@@ -76,20 +76,24 @@ class McpConfig:
 class DeciderConfig:
     """The decision model that matches subscriptions, from config/processor.env."""
 
-    name: str  # DECIDER: "jev" (TypeSafe Jev, the default) or "subq" (SubQ Snap)
-    api_key: str  # TYPESAFE_API_KEY for jev, SUBQ_API_KEY for subq
+    name: str  # DECIDER: "jev" (TypeSafe Jev, the default), "subq" (SubQ Snap) or "mock" (develop only)
+    api_key: str  # TYPESAFE_API_KEY for jev, SUBQ_API_KEY for subq, empty for mock
     model: str | None = None  # DECIDER_MODEL, such as subq-snap-latest; None: the decider's pinned model
 
 
-DECIDER_KEYS = {"jev": "TYPESAFE_API_KEY", "subq": "SUBQ_API_KEY"}
+# The key each decider needs; mock needs none.
+DECIDER_KEYS = {"jev": "TYPESAFE_API_KEY", "subq": "SUBQ_API_KEY", "mock": None}
 
 
-def _decider() -> DeciderConfig:
+def _decider(environment: DeployEnvironment) -> DeciderConfig:
     name = os.getenv("DECIDER", "").strip() or "jev"
     if name not in DECIDER_KEYS:
         raise RuntimeError(f"DECIDER must be one of {', '.join(DECIDER_KEYS)}, got {name!r}")
+    if name == "mock" and environment is not DeployEnvironment.develop:
+        raise RuntimeError("DECIDER=mock is for develop installations such as stage; prod needs a real decider")
     model = os.getenv("DECIDER_MODEL", "").strip() or None
-    return DeciderConfig(name=name, api_key=_required(DECIDER_KEYS[name]), model=model)
+    key = DECIDER_KEYS[name]
+    return DeciderConfig(name=name, api_key=_required(key) if key else "", model=model)
 
 
 @dataclass(frozen=True)
@@ -269,7 +273,7 @@ def load() -> Config:
         watch_chats=_list("WATCH_CHATS"),
         log_level=log_level,
         backfill_hours=backfill_hours,
-        decider=_decider(),
+        decider=_decider(environment),
         budget_usd=_budget_usd(),
         stats_interval_minutes=_non_negative(_int("STATS_INTERVAL_MINUTES", 60), "STATS_INTERVAL_MINUTES"),
         web=_web(),

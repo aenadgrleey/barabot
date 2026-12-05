@@ -63,7 +63,7 @@ from barabot.domains.bot.service import BotService
 from barabot.domains.budget import Budget
 from barabot.domains.mcp.server import build_connector, login_bot_mismatch
 from barabot.domains.miniapp import routes as miniapp
-from barabot.domains.processor import jev, subq
+from barabot.domains.processor import jev, mock, subq
 from barabot.domains.processor.listing import ListingProcessor
 from barabot.domains.processor.matching import Decider
 from barabot.domains.processor.stats import StatsReporter
@@ -137,7 +137,9 @@ def _build_matching(cfg: Config, budget: Budget) -> tuple[Decider, PhotoDownload
     from typesafe_sdk import AsyncTypeSafeClient
 
     decider: Decider
-    if cfg.decider.name == "subq":
+    if cfg.decider.name == "mock":
+        decider = mock.MockDecider()
+    elif cfg.decider.name == "subq":
         client = subq.make_client(cfg.decider.api_key)
         decider = subq.SubqDecider(client, budget, cfg.decider.model or subq.MODEL)
     else:
@@ -376,7 +378,8 @@ def _subscription_command(args: argparse.Namespace) -> int:
 
 def _build_budget(cfg: Config) -> Budget:
     """The one Budget of the process; everything that pays or reports on spend gets this instance."""
-    prices = {decider.source: decider.price_per_m_input for decider in (jev.JevDecider, subq.SubqDecider)}
+    deciders = (jev.JevDecider, subq.SubqDecider, mock.MockDecider)
+    prices = {decider.source: decider.price_per_m_input for decider in deciders}
     return Budget(cfg.db_path, active=cfg.decider.name, limit_usd=cfg.budget_usd, prices=prices)
 
 
