@@ -16,7 +16,8 @@ subscription revision, and `draft_turns` every /addsub request to the
 drafter. `matches.decider` names the model that decided. `jev_usage` logs every
 decision-model request, Jev or SubQ, `draft_usage` every request that
 drafts a subscription, and `spend` charges both to users. `events` records what users do, for
-analytics, see barabot/core/events.py. The `oauth_*` tables
+analytics, see barabot/core/events.py; `users` has one row per person who ever acted,
+added with their first event. The `oauth_*` tables
 belong to the MCP connector. A `chats` row named by a folder link becomes
 `expanded`; the chats extracted from it are rows with `parent_id` set.
 
@@ -358,7 +359,32 @@ CREATE TABLE IF NOT EXISTS events (
 );
 CREATE INDEX IF NOT EXISTS events_by_name ON events (name, at);
 CREATE INDEX IF NOT EXISTS events_by_user ON events (user_id, at);
+
+-- Everyone who ever acted, one row per Telegram user. events.insert adds the
+-- row with the user's first event; barabot/domains/bot/new_users.py announces it.
+--   first_seen_at  UTC; for a user from before this table, their earliest trace
+--   announced_at   when the new-users notice covered the user; NULL until then
+CREATE TABLE IF NOT EXISTS users (
+    user_id       INTEGER PRIMARY KEY,
+    first_seen_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%d %H:%M:%f', 'now')),
+    announced_at  TEXT
+);
 """
+
+# Every table that names a user, with the column that dates the row, if it has one.
+_USER_TRACES = (
+    ("events", "at"),
+    ("subscriptions", "created_at"),
+    ("draft_turns", "at"),
+    ("draft_usage", "at"),
+    ("spend", "at"),
+    ("drafts", "updated_at"),
+    ("deliveries", "updated_at"),
+    ("bot_language", "updated_at"),
+    ("bot_unreachable", "since"),
+    ("oauth_codes", None),
+    ("oauth_tokens", None),
+)
 
 # Columns added after a table first shipped: CREATE TABLE IF NOT EXISTS
 # does not touch existing tables, so migrate() adds them.
@@ -416,8 +442,27 @@ def migrate(path: Path) -> None:
         _link_subscriptions_to_chats(conn)
         if "listings" in existing and "listing_versions" not in existing:
             _keep_current_versions(conn)
+        if "users" not in existing:
+            _seed_users(conn)
     finally:
         conn.close()
+
+
+def _seed_users(conn: sqlite3.Connection) -> None:
+    """Fill a new `users` table with everyone the database already knows.
+
+    They are marked announced: the new-users notice is for people who come
+    after this table, not for the ones who were here before it.
+    """
+    traces = " UNION ALL ".join(
+        f"SELECT user_id, {column or 'NULL'} AS at FROM {table}" for table, column in _USER_TRACES
+    )
+    now = "strftime('%Y-%m-%d %H:%M:%f', 'now')"
+    with transaction(conn):
+        conn.execute(
+            "INSERT OR IGNORE INTO users (user_id, first_seen_at, announced_at) "
+            f"SELECT user_id, coalesce(min(at), {now}), {now} FROM ({traces}) WHERE user_id IS NOT NULL GROUP BY user_id"
+        )
 
 
 def _rebuild_chats(conn: sqlite3.Connection) -> None:

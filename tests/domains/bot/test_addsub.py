@@ -890,5 +890,5 @@ def test_addsub_speaks_the_users_language(db):
     assert keyboard[0][0].text == RU.cancel
     run(flow.on_text(USER, "flat"))
     text, keyboard = screen.last()
-    assert "Автор: сдаёт квартиру" in text and "Кроме авторов: ищет квартиру" in text
+    assert "Кто пишет: сдаёт квартиру" in text and "Не подходит: ищет квартиру" in text
     assert [b.text for b in keyboard[0]] == [RU.confirm, RU.cancel]

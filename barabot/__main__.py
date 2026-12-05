@@ -58,6 +58,7 @@ from barabot.core.web import WebService
 from barabot.domains.bot.client import TelethonSender, make_bot_client
 from barabot.domains.bot.drafter import Model, ModelDrafter
 from barabot.domains.bot.drafter.openrouter import OpenRouterModel
+from barabot.domains.bot.new_users import NewUsersReporter
 from barabot.domains.bot.notifier import Notifier
 from barabot.domains.bot.service import BotService
 from barabot.domains.budget import Budget
@@ -221,6 +222,7 @@ def _build_services(
             ],
         ),
     ]
+    services.append(NewUsersReporter(cfg.db_path))
     if cfg.stats_interval_minutes:
         services.append(StatsReporter(cfg.db_path, budget, interval_seconds=cfg.stats_interval_minutes * 60))
     return services

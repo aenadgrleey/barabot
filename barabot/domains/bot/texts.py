@@ -89,20 +89,27 @@ LANGUAGE_NAMES: dict[Lang, str] = {"en": "English", "ru": "Русский"}
 EN = Texts(
     menu_button="Subscriptions",
     commands=(
-        ("addsub", "Add a subscription"),
+        ("addsub", "Describe what to look for"),
         ("removesub", "Remove a subscription"),
         ("mcp", "Manage subscriptions from your AI assistant"),
         ("lang", "Switch the language"),
     ),
     welcome=(
-        "Hi! I watch Telegram chats and send you new posts that match your subscriptions.\n\n"
-        "/addsub adds a subscription.\n"
-        "/removesub removes one; add words to find it, like /removesub bike.\n"
+        "Hi! I read Telegram chats and send you the listings you are looking for.\n\n"
+        "Send /addsub and describe what you need in your own words, for example "
+        '"rent a 2-room flat in Prague up to 20 000 Kč, cats allowed". You don\'t have to pick keywords: '
+        "I compare every listing with your description by meaning, not by matching words.\n\n"
+        "A description is saved as a subscription. While it exists, new matching listings arrive in this chat.\n\n"
+        "/addsub adds a subscription; the description can go right after it: /addsub buy a used road bike.\n"
+        "/removesub removes one; add a word from it to find it, like /removesub bike.\n"
         "/mcp connects your AI assistant, so you can manage subscriptions by talking to it.\n"
         "/lang switches the language.\n\n"
         "The Subscriptions button opens the ones you have."
     ),
-    hint="Send /addsub to add a subscription.",
+    hint=(
+        "To start a search, send /addsub and describe in your own words what you are looking for. "
+        "One message is enough: /addsub rent a 2-room flat in Prague up to 20 000 Kč."
+    ),
     mcp=(
         "You can manage subscriptions by talking to your AI assistant. In Claude, open Settings &gt; Connectors "
         "&gt; Add custom connector, paste this link and log in with Telegram:\n<code>{url}</code>"
@@ -111,17 +118,22 @@ EN = Texts(
     lang_ask="Choose the language.",
     lang_set="I'll write in English now.",
     ask=(
-        "What should I look for? Describe it in your own words, for example "
-        '"rent a 2-room flat in Prague up to 20 000 Kč" or "buy a used road bike".'
+        "What should I look for? Describe it in your own words, the way you would tell a friend, for example "
+        '"rent a 2-room flat in Prague up to 20 000 Kč, cats allowed" or "buy a used road bike".\n\n'
+        "You don't need keywords: I search by meaning, not by matching words. "
+        "Put the price, the area and other conditions right into the description."
     ),
     too_long_message="That's too long for me. Please keep it under {max} characters.",
     too_long_result="That came out too long. Please describe it more briefly.",
     failed="I couldn't process that right now. Please try again in a minute.",
-    proposal_title="Here's the subscription:",
+    proposal_title="Here's what I'll look for:",
     posts_from="Posts from: ",
     not_from="Not from: ",
     about="About: ",
-    confirm_hint="Confirm it, or send a message to change something.",
+    confirm_hint=(
+        "If that's right, press Confirm. If not, tell me in your own words what to change, "
+        'like "cheaper than 500 €" or "no, I\'m the one selling".'
+    ),
     confirmed="Confirmed.",
     chats_ask=(
         "Which chats should I watch? Send @usernames, t.me links or folder links, several in one message if you like."
@@ -136,7 +148,7 @@ EN = Texts(
     stale="This button is outdated.",
     cancelled="Cancelled. Send /addsub to start again.",
     save_failed="Couldn't save the subscription: {error}",
-    saved="Subscription #{id} saved. Matching new posts will arrive in this chat.",
+    saved="Subscription #{id} saved. New matching listings will arrive in this chat.",
     open_subscriptions="Open subscriptions",
     edit_title="Subscription #{id}:",
     edit_ask="Which subscription? Open your subscriptions and tap the pencil next to the one to change.",
@@ -148,7 +160,7 @@ EN = Texts(
     remove_none="You have no subscriptions. Send /addsub to add one.",
     remove_no_match='No subscription has "{search}". Send /removesub to see them all.',
     remove_confirm="Remove subscription #{id}?",
-    remove_warning="The bot stops sending listings for it.",
+    remove_warning="I'll stop sending listings for it.",
     remove_done="Subscription #{id} removed.",
     remove_gone="Subscription #{id} is already gone.",
     remove_kept="Cancelled. Subscription #{id} stays.",
@@ -162,8 +174,8 @@ EN = Texts(
     unmatched="Edited, no longer matches",
     removed="The listing was deleted",
     connected=(
-        "Barabot is connected to your assistant. Ask it to set up a subscription; "
-        "matching listings will arrive in this chat."
+        "Barabot is connected to your assistant. Tell it in your own words what you are looking for "
+        "and it will set up a subscription. Matching listings will arrive in this chat."
     ),
 )
 
@@ -171,20 +183,27 @@ EN = Texts(
 RU = Texts(
     menu_button="Подписки",
     commands=(
-        ("addsub", "Добавить подписку"),
+        ("addsub", "Описать, что искать"),
         ("removesub", "Удалить подписку"),
         ("mcp", "Управлять подписками через ИИ-ассистента"),
         ("lang", "Сменить язык"),
     ),
     welcome=(
-        "Привет! Я слежу за чатами в Telegram и присылаю новые посты, которые подходят под ваши подписки.\n\n"
-        "/addsub добавляет подписку.\n"
-        "/removesub удаляет подписку; чтобы найти её, добавьте слова, например /removesub велосипед.\n"
+        "Привет! Я читаю чаты в Telegram и присылаю объявления, которые вы ищете.\n\n"
+        "Отправьте /addsub и опишите своими словами, что вам нужно, например "
+        "«сниму двушку в Праге до 20 000 Kč, чтобы пускали с котом». Ключевые слова подбирать не нужно: "
+        "я сравниваю каждое объявление с вашим описанием по смыслу, а не по совпадению слов.\n\n"
+        "Описание сохраняется как подписка. Пока она есть, новые подходящие объявления приходят в этот чат.\n\n"
+        "/addsub добавляет подписку; описание можно написать сразу: /addsub куплю б/у шоссейный велосипед.\n"
+        "/removesub удаляет подписку; чтобы найти её, добавьте слово из неё, например /removesub велосипед.\n"
         "/mcp подключает ИИ-ассистента, чтобы управлять подписками в разговоре с ним.\n"
         "/lang переключает язык.\n\n"
         "Кнопка «Подписки» открывает ваши подписки."
     ),
-    hint="Чтобы добавить подписку, отправьте /addsub.",
+    hint=(
+        "Чтобы начать поиск, отправьте /addsub и опишите своими словами, что ищете. "
+        "Можно одним сообщением: /addsub сниму двушку в Праге до 20 000 Kč."
+    ),
     mcp=(
         "Подписками можно управлять в разговоре с ИИ-ассистентом. В Claude откройте Settings &gt; Connectors "
         "&gt; Add custom connector, вставьте эту ссылку и войдите через Telegram:\n<code>{url}</code>"
@@ -193,17 +212,22 @@ RU = Texts(
     lang_ask="Выберите язык.",
     lang_set="Теперь я пишу по-русски.",
     ask=(
-        "Что искать? Опишите своими словами, например "
-        "«снять двушку в Праге до 20 000 Kč» или «купить б/у шоссейный велосипед»."
+        "Что искать? Опишите своими словами, как рассказали бы знакомому, например "
+        "«сниму двушку в Праге до 20 000 Kč, чтобы пускали с котом» или «куплю б/у шоссейный велосипед».\n\n"
+        "Ключевые слова не нужны: я ищу по смыслу, а не по совпадению слов. "
+        "Цену, район и другие условия пишите прямо в описании."
     ),
     too_long_message="Слишком длинно. Пожалуйста, уложитесь в {max} символов.",
     too_long_result="Получилось слишком длинно. Опишите, пожалуйста, короче.",
     failed="Сейчас не получилось это обработать. Попробуйте через минуту.",
-    proposal_title="Вот подписка:",
-    posts_from="Автор: ",
-    not_from="Кроме авторов: ",
+    proposal_title="Вот что буду искать:",
+    posts_from="Кто пишет: ",
+    not_from="Не подходит: ",
     about="О чём: ",
-    confirm_hint="Подтвердите или напишите, что поменять.",
+    confirm_hint=(
+        "Если всё так, нажмите «Подтвердить». Если нет, напишите своими словами, что поменять, "
+        "например «дешевле 500 €» или «наоборот, я продаю»."
+    ),
     confirmed="Подтверждено.",
     chats_ask=(
         "За какими чатами следить? Пришлите @username, ссылки t.me или ссылки на папки, "
@@ -219,7 +243,7 @@ RU = Texts(
     stale="Эта кнопка устарела.",
     cancelled="Отменено. Чтобы начать заново, отправьте /addsub.",
     save_failed="Не удалось сохранить подписку: {error}",
-    saved="Подписка №{id} сохранена. Подходящие новые посты будут приходить в этот чат.",
+    saved="Подписка №{id} сохранена. Новые подходящие объявления будут приходить в этот чат.",
     open_subscriptions="Открыть подписки",
     edit_title="Подписка №{id}:",
     edit_ask="Какую подписку изменить? Откройте подписки и нажмите на карандаш рядом с нужной.",
@@ -231,7 +255,7 @@ RU = Texts(
     remove_none="Подписок нет. Чтобы добавить, отправьте /addsub.",
     remove_no_match="Подписок со словами «{search}» нет. Отправьте /removesub, чтобы увидеть все.",
     remove_confirm="Удалить подписку №{id}?",
-    remove_warning="Бот перестанет присылать по ней объявления.",
+    remove_warning="Я перестану присылать по ней объявления.",
     remove_done="Подписка №{id} удалена.",
     remove_gone="Подписки №{id} уже нет.",
     remove_kept="Отменено. Подписка №{id} остаётся.",
@@ -245,8 +269,8 @@ RU = Texts(
     unmatched="Изменено, больше не подходит",
     removed="Объявление удалено",
     connected=(
-        "Barabot подключён к вашему ассистенту. Попросите его настроить подписку, "
-        "подходящие объявления будут приходить в этот чат."
+        "Barabot подключён к вашему ассистенту. Расскажите ему своими словами, что ищете, "
+        "и он настроит подписку. Подходящие объявления будут приходить в этот чат."
     ),
 )
 
