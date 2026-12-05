@@ -144,7 +144,7 @@ def test_unknown_decider_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
     config, _ = _import_config(monkeypatch)
     _set_valid_environment(monkeypatch, "develop")
     monkeypatch.setenv("DECIDER", "gpt")
-    with pytest.raises(RuntimeError, match="DECIDER must be one of jev, subq"):
+    with pytest.raises(RuntimeError, match="DECIDER must be one of jev, subq, mock"):
         config.load()
 
 
@@ -288,4 +288,15 @@ def test_mirror_from_reads_another_installation_in_develop_only(
     monkeypatch.setenv("MIRROR_FROM", str(tmp_path))
     monkeypatch.setenv("BARABOT_ENV", "prod")
     with pytest.raises(RuntimeError, match="MIRROR_FROM is for develop"):
+        config.load()
+
+
+def test_mock_decider_needs_no_key_and_only_runs_on_develop(monkeypatch: pytest.MonkeyPatch) -> None:
+    config, _ = _import_config(monkeypatch)
+    _set_valid_environment(monkeypatch, "develop")
+    monkeypatch.delenv("TYPESAFE_API_KEY")
+    monkeypatch.setenv("DECIDER", "mock")
+    assert config.load().decider == config.DeciderConfig("mock", "")
+    monkeypatch.setenv("BARABOT_ENV", "prod")
+    with pytest.raises(RuntimeError, match="DECIDER=mock is for develop"):
         config.load()
