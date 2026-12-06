@@ -156,7 +156,7 @@ EN = Texts(
         "in a private chat, and nobody can join a chat by such a link.\n\n"
         "Tap the button and send an invite link to that chat; it starts with t.me/+."
     ),
-    invite_button="Replace the link",
+    invite_button="Change subscription",  # the Mini App names the same action so
     invite_ask=(
         "Send an invite link to the chat; it starts with t.me/+. "
         "It goes into subscription #{id} in place of the old link."
@@ -265,7 +265,7 @@ RU = Texts(
         "в закрытом чате, а вступить в чат по такой ссылке нельзя.\n\n"
         "Нажмите на кнопку и пришлите ссылку-приглашение в этот чат, она начинается с t.me/+."
     ),
-    invite_button="Заменить ссылку",
+    invite_button="Изменить подписку",
     invite_ask=(
         "Пришлите ссылку-приглашение в чат, она начинается с t.me/+. Она попадёт в подписку №{id} вместо старой ссылки."
     ),
