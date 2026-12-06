@@ -58,9 +58,10 @@ from barabot.core.web import WebService
 from barabot.domains.bot.client import TelethonSender, make_bot_client
 from barabot.domains.bot.drafter import Model, ModelDrafter
 from barabot.domains.bot.drafter.openrouter import OpenRouterModel
+from barabot.domains.bot.invites import InviteAsker
 from barabot.domains.bot.new_users import NewUsersReporter
 from barabot.domains.bot.notifier import Notifier
-from barabot.domains.bot.service import BotService
+from barabot.domains.bot.service import BotService, TelethonScreen
 from barabot.domains.budget import Budget
 from barabot.domains.mcp.server import build_connector, login_bot_mismatch
 from barabot.domains.miniapp import routes as miniapp
@@ -198,6 +199,9 @@ def _build_services(
         services = [
             ScraperService(cfg, tg_client, ingest, photos),
             JoinerService(ChatJoiner(cfg.db_path, tg_client, chat_photos)),
+            # Asks for an invite link where this joiner could not enter a chat by ID. It writes
+            # through the bot, which BotService below connects before any service runs.
+            InviteAsker(cfg.db_path, TelethonScreen(bot)),
         ]
     # The Mini App's language menu switches the bot's language too.
     bot_service = BotService(cfg, bot, menu_url=miniapp.page_url(cfg.web.public_url), drafter=drafter)
