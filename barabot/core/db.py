@@ -205,6 +205,18 @@ CREATE TABLE IF NOT EXISTS bot_unreachable (
     since   TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
+-- The bot's requests for an invite link, see barabot/domains/bot/invites.py:
+-- one per subscription and chat named by ID that the joiner could not enter,
+-- so nobody is asked twice.
+--   message_id  the bot's message; NULL when the owner could not be reached
+CREATE TABLE IF NOT EXISTS invite_asks (
+    subscription_id INTEGER NOT NULL REFERENCES subscriptions (id) ON DELETE CASCADE,
+    chat            INTEGER NOT NULL REFERENCES chats (id),
+    message_id      INTEGER,
+    at              TEXT    NOT NULL DEFAULT (datetime('now')),
+    PRIMARY KEY (subscription_id, chat)
+);
+
 -- The language the bot writes to a user in, see barabot/domains/bot/language.py.
 --   lang    'en' or 'ru'
 --   chosen  1 once the user picked it with /lang; 0 while it follows their Telegram app

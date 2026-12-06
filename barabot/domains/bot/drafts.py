@@ -203,6 +203,22 @@ def delete(db_path: Path, user_id: int) -> None:
         conn.close()
 
 
+def read_chat_ids(db_path: Path, chat_ids: Sequence[int]) -> set[int]:
+    """Which of these Telegram chats the scraper has joined, for anyone's subscription."""
+    if not chat_ids:
+        return set()
+    conn = connect(db_path)
+    try:
+        marks = ",".join("?" * len(chat_ids))
+        rows = conn.execute(
+            f"SELECT DISTINCT chat_id FROM chats WHERE status = ? AND chat_id IN ({marks})",
+            (ChatStatus.JOINED.value, *chat_ids),
+        ).fetchall()
+    finally:
+        conn.close()
+    return {row["chat_id"] for row in rows}
+
+
 def recent_chats(db_path: Path, user_id: int, limit: int = RECENT_CHATS) -> list[RecentChat]:
     """Chats the user named in their subscriptions, removed ones included, newest subscription first.
 

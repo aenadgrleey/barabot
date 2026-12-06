@@ -14,7 +14,7 @@ from barabot.core.config import Config
 from barabot.domains.bot.notifier import Undeliverable
 
 # Telegram answers these when the user cannot get the message at all.
-_UNREACHABLE = (
+UNREACHABLE = (
     errors.UserIsBlockedError,
     errors.InputUserDeactivatedError,
     errors.PeerIdInvalidError,
@@ -59,7 +59,7 @@ class TelethonSender:
                 message = await self.client.send_message(
                     InputPeerUser(user_id, 0), text, parse_mode=None, link_preview=True
                 )
-        except _UNREACHABLE as exc:
+        except UNREACHABLE as exc:
             raise Undeliverable(type(exc).__name__) from exc
         except ValueError as exc:
             raise Undeliverable(str(exc)) from exc
@@ -75,7 +75,7 @@ class TelethonSender:
                 )
         except errors.MessageNotModifiedError:
             return
-        except _UNREACHABLE as exc:
+        except UNREACHABLE as exc:
             raise Undeliverable(type(exc).__name__) from exc
         except ValueError as exc:
             raise Undeliverable(str(exc)) from exc

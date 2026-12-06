@@ -72,16 +72,22 @@ EVENTS: dict[str, str] = {
     # Every draft.* event also carries session (shared with draft_turns) and mode (add or edit);
     # an edit's events name the subscription.
     "draft.started": (
-        "/addsub or /editsub opened a draft. props: described (the first description came with the command)"
+        "/addsub, /editsub or the button under a request for an invite link opened a draft. props: described "
+        "(the first description came with the command), invite (true: the button; the draft starts at chats)"
     ),
     "draft.confirmed": "Confirm on a proposal; the draft moves to chats",
     "draft.chats_sent": (
-        "A message while picking chats. props: found (chats read), "
-        "unreadable (candidates that are not chats), chats (picked after it)"
+        "A message while picking chats. props: found (chats taken), "
+        "unreadable (candidates that are not chats), invite_needed (t.me/c links and IDs of chats "
+        "the scraper has not joined, refused with a request for an invite link), chats (picked after it)"
     ),
     "draft.chat_tapped": "A tap on a chat button. props: picked (true: added a recent chat, false: took one out)",
     "draft.cancelled": "Cancel on a draft. props: stage (describe, proposed or chats)",
     "draft.saved": "Save stored the draft, after the API recorded subscription.*. props: chats",
+    "invite.asked": (
+        "The bot asked the owner for an invite link in place of a t.me/c link the joiner could not use; "
+        "the event names the subscription"
+    ),
     "removesub.listed": "/removesub answered. props: search (words came with it), found (subscriptions shown)",
     "removesub.picked": "A subscription tapped in the /removesub list; the confirmation is shown",
     "removesub.kept": "Cancel on a /removesub confirmation",

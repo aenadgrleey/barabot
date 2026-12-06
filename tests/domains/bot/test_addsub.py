@@ -548,6 +548,30 @@ def test_a_typed_chat_is_a_button_that_takes_it_out(db):
     assert drafts.get(db, USER).chats == ("@bazar_cz",)  # pyright: ignore[reportOptionalMemberAccess]
 
 
+def test_a_link_into_a_private_chat_the_scraper_has_not_joined_asks_for_an_invite(db):
+    # Someone's subscription got the scraper into chat 777. Nobody reads chat 999.
+    subscriptions.save(db, user_id=7, author="a", query="q", chats=["@flats_prague"])
+    conn = connect(db)
+    conn.execute("UPDATE chats SET status = 'joined', chat_id = -1000000000777")
+    conn.commit()
+    conn.close()
+    flow, screen, _ = make_flow(db, FLAT)
+    run(flow.start(USER, "flat"))
+    tap(flow, screen, CONFIRM)
+
+    run(flow.on_text(USER, "https://t.me/c/999/5"))
+    text, keyboard = screen.last()
+    assert text.startswith(EN.invite_needed)  # and not "I found no chats"
+    assert [button.data for row in keyboard for button in row] == [CANCEL]
+    assert drafts.get(db, USER).chats == ()  # pyright: ignore[reportOptionalMemberAccess]
+
+    run(flow.on_text(USER, "t.me/c/999/5 and t.me/c/777/12"))
+    assert screen.last()[0].startswith(EN.invite_needed)
+    assert drafts.get(db, USER).chats == ("-1000000000777",)  # pyright: ignore[reportOptionalMemberAccess]
+    sent = events_of(db)[-1]["props"]
+    assert (sent["found"], sent["invite_needed"], sent["chats"]) == (1, 1, 1)
+
+
 def _expand(db, slug, *children):
     """The joiner's work on a folder link: expanded, with its chats linked to every subscription naming it."""
     conn = connect(db)

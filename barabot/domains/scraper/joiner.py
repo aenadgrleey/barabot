@@ -26,7 +26,9 @@ is the folder row, and the folder row becomes `expanded`. Later edits to
 the folder are not followed.
 
 Telegram limits joins, so there is a pause between them, and a FloodWait
-ends the round and waits as long as Telegram asks.
+ends the round and waits as long as Telegram asks. Any other answer nobody
+expected is about one chat: that chat stays as it was, the chats behind it
+still get their turn, and the round raises the error once it is through.
 """
 
 from __future__ import annotations
@@ -67,6 +69,16 @@ _GONE = (
 # Telethon 1.46 has no classes for a dead folder link, so the RPC message is
 # all we get. Without this, such a link would raise every round forever.
 _SLUG_GONE = ("INVITE_SLUG_EXPIRED", "INVITE_SLUG_EMPTY")
+
+# The tgmux gateway's answers about a chat that is not barabot's. They arrive as
+# Telethon's ForbiddenError and are told apart by message, because tgmux is an
+# optional extra. CHAT_NOT_OWNED is what looking a chat up by ID gets unless
+# barabot already owns it, so a t.me/c/... link cannot bring in a new chat.
+_NOT_OURS = {
+    "CHAT_NOT_OWNED": "tgmux has not given barabot this chat, and a chat cannot be joined by ID: "
+    "use @username or an invite link",
+    "CHAT_OWNED_BY_OTHER": "another tgmux integration owns this chat",
+}
 
 
 @dataclass(frozen=True)
@@ -138,6 +150,11 @@ def _reason(exc: errors.RPCError) -> str:
     return exc.message or type(exc).__name__
 
 
+def _not_ours(exc: errors.ForbiddenError) -> str | None:
+    """Why the gateway keeps this chat from barabot; None for any other refusal."""
+    return _NOT_OURS.get(exc.message or "")
+
+
 async def join(client: Any, ref: ChatRef) -> Outcome:
     """Join one chat on the scraper's client. FloodWaitError and unknown errors propagate."""
     try:
@@ -179,6 +196,11 @@ async def join(client: Any, ref: ChatRef) -> Outcome:
         return Outcome(ChatStatus.REQUESTED)
     except _GONE as exc:
         return Outcome(ChatStatus.FAILED, reason=type(exc).__name__)
+    except errors.ForbiddenError as exc:
+        reason = _not_ours(exc)
+        if reason is None:
+            raise
+        return Outcome(ChatStatus.FAILED, reason=reason)
     raise AssertionError(f"unknown chat reference {ref!r}")
 
 
@@ -216,35 +238,63 @@ class ChatJoiner:
             await asyncio.sleep(delay)
 
     async def run_once(self) -> int:
-        """Try every due chat once, then look up stale details; return how many chats were tried."""
+        """Try every due chat once, then look up stale details; return how many chats were tried.
+
+        An RPC error no step expects leaves its chat as it was, and the round goes on. The
+        first such error is raised at the end, so the caller still hears about it.
+        """
+        unexpected: list[errors.RPCError] = []
         due = await asyncio.to_thread(self._due)
         for n, chat in enumerate(due):
             if n:
                 await asyncio.sleep(self._pause)
-            if isinstance(chat.ref, ChatList):
-                await self._expand(chat.id, chat.ref)
-                continue
-            outcome = await join(self._client, chat.ref)
-            await asyncio.to_thread(self._save, chat.id, outcome)
-            if outcome.status is ChatStatus.JOINED and outcome.chat_id is not None:
-                log.info("Joined %s (%s) as chat %s", chat.ref, outcome.title or "?", outcome.chat_id)
-            elif outcome.status is ChatStatus.REQUESTED:
-                log.info("Asked to join %s; waiting for an admin", chat.ref)
-            else:
-                log.warning("Cannot join %s: %s", chat.ref, outcome.reason)
+            try:
+                await self._try(chat)
+            except errors.FloodWaitError:
+                raise
+            except errors.RPCError as exc:
+                log.warning("Joining %s raised %s; it stays %s", chat.ref, exc, chat.status.value)
+                unexpected.append(exc)
         stale = await asyncio.to_thread(self._stale)
         for n, (row_id, chat_id) in enumerate(stale):
             if n or due:
                 await asyncio.sleep(self._pause)
-            await self._fill_details(row_id, chat_id)
+            try:
+                await self._fill_details(row_id, chat_id)
+            except errors.FloodWaitError:
+                raise
+            except errors.RPCError as exc:
+                log.warning("Looking up chat %s raised %s", chat_id, exc)
+                unexpected.append(exc)
+        if unexpected:
+            raise unexpected[0]
         return len(due) + len(stale)
+
+    async def _try(self, chat: Due) -> None:
+        if isinstance(chat.ref, ChatList):
+            await self._expand(chat.id, chat.ref)
+            return
+        outcome = await join(self._client, chat.ref)
+        await asyncio.to_thread(self._save, chat.id, outcome)
+        if outcome.status is ChatStatus.JOINED and outcome.chat_id is not None:
+            log.info("Joined %s (%s) as chat %s", chat.ref, outcome.title or "?", outcome.chat_id)
+        elif outcome.status is ChatStatus.REQUESTED:
+            log.info("Asked to join %s; waiting for an admin", chat.ref)
+        else:
+            log.warning("Cannot join %s: %s", chat.ref, outcome.reason)
 
     async def _fill_details(self, row_id: int, chat_id: int) -> None:
         """Look up a joined chat. A failed lookup keeps the chat joined, since the scraper reads it, and waits."""
         try:
             entity = await self._client.get_entity(chat_id)
-        except (ValueError, *_GONE) as exc:
-            log.warning("Cannot look up chat %s: %s", chat_id, type(exc).__name__)
+        except (ValueError, *_GONE, errors.ForbiddenError) as exc:
+            if isinstance(exc, errors.ForbiddenError):
+                if _not_ours(exc) is None:
+                    raise
+                why = exc.message
+            else:
+                why = type(exc).__name__
+            log.warning("Cannot look up chat %s: %s", chat_id, why)
             await asyncio.to_thread(self._save_details, row_id, None)
             return
         details = Details(getattr(entity, "title", None), _username(entity), await self._photo(entity))
@@ -332,6 +382,11 @@ class ChatJoiner:
             return Outcome(ChatStatus.REQUESTED, utils.get_peer_id(channel), channel.title)
         except _GONE as exc:
             return Outcome(ChatStatus.FAILED, utils.get_peer_id(channel), channel.title, type(exc).__name__)
+        except errors.ForbiddenError as exc:
+            reason = _not_ours(exc)
+            if reason is None:
+                raise
+            return Outcome(ChatStatus.FAILED, utils.get_peer_id(channel), channel.title, reason)
         return _joined(channel)
 
     def _due(self) -> list[Due]:

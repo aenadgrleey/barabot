@@ -43,6 +43,10 @@ class Texts:
     chats_more: str
     not_found: str
     unreadable: str  # {chats}
+    invite_needed: str
+    invite_request: str  # {id}, {link}; sent by invites.py, not in answer to anything
+    invite_button: str
+    invite_ask: str  # {id}, above the chats step the button opens
     too_many: str  # {max}
     no_chats: str
     stale: str
@@ -143,6 +147,20 @@ EN = Texts(
     chats_more="Tap a chat to take it out, send more chats, or press Save.",
     not_found="I found no chats in that. Send @usernames or t.me links.",
     unreadable="I couldn't read {chats}.",
+    invite_needed=(
+        "A t.me/c/… link leads to a message in a private chat, and I can't join a chat by it. "
+        "Send an invite link to that chat instead; it starts with t.me/+."
+    ),
+    invite_request=(
+        "I couldn't join the chat from the link {link} in subscription #{id}. It leads to a message "
+        "in a private chat, and nobody can join a chat by such a link.\n\n"
+        "Tap the button and send an invite link to that chat; it starts with t.me/+."
+    ),
+    invite_button="Replace the link",
+    invite_ask=(
+        "Send an invite link to the chat; it starts with t.me/+. "
+        "It goes into subscription #{id} in place of the old link."
+    ),
     too_many="A subscription takes up to {max} chats; I kept the first {max}.",
     no_chats="Add at least one chat first.",
     stale="This button is outdated.",
@@ -238,6 +256,19 @@ RU = Texts(
     chats_more="Нажмите на чат, чтобы убрать его, пришлите ещё чаты или нажмите «Сохранить».",
     not_found="Чатов здесь не нашлось. Пришлите @username или ссылки t.me.",
     unreadable="Не удалось разобрать: {chats}.",
+    invite_needed=(
+        "Ссылка вида t.me/c/… ведёт на сообщение в закрытом чате, вступить по ней нельзя. "
+        "Пришлите ссылку-приглашение в этот чат, она начинается с t.me/+."
+    ),
+    invite_request=(
+        "В подписке №{id} не получилось подключить чат по ссылке {link}. Она ведёт на сообщение "
+        "в закрытом чате, а вступить в чат по такой ссылке нельзя.\n\n"
+        "Нажмите на кнопку и пришлите ссылку-приглашение в этот чат, она начинается с t.me/+."
+    ),
+    invite_button="Заменить ссылку",
+    invite_ask=(
+        "Пришлите ссылку-приглашение в чат, она начинается с t.me/+. Она попадёт в подписку №{id} вместо старой ссылки."
+    ),
     too_many="В подписке может быть до {max} чатов, оставлены первые {max}.",
     no_chats="Сначала добавьте хотя бы один чат.",
     stale="Эта кнопка устарела.",

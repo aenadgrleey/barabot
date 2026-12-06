@@ -38,10 +38,14 @@ class FakeClient:
         self.member = set()
         self.approval_needed = set()
         self.flood = False
+        self.not_ours = set()  # marked chat IDs the tgmux gateway keeps from barabot
+        self.broken = set()  # channel IDs whose join gets an answer nobody expects
         self.requests = []
         self.downloads = []
 
     async def get_entity(self, target):
+        if target in self.not_ours:
+            raise errors.ForbiddenError(None, "CHAT_NOT_OWNED")
         if isinstance(target, int):
             known = {utils.get_peer_id(c): c for c in [*self.usernames.values(), *self.invites.values()]}
             known.update(self.ids)
@@ -71,6 +75,10 @@ class FakeClient:
             return types.messages.DialogFilters(filters=self.dialog_filters)
         if isinstance(request, functions.channels.JoinChannelRequest):
             chat_id = request.channel.id
+            if utils.get_peer_id(request.channel) in self.not_ours:
+                raise errors.ForbiddenError(request, "CHAT_OWNED_BY_OTHER")
+            if chat_id in self.broken:
+                raise errors.RPCError(request, "INTERNAL")
             if chat_id in self.approval_needed:
                 raise errors.InviteRequestSentError(request)
             if chat_id in self.member:
@@ -81,6 +89,8 @@ class FakeClient:
             chat = self.invites.get(request.hash)
             if chat is None:
                 raise errors.InviteHashExpiredError(request)
+            if utils.get_peer_id(chat) in self.not_ours:
+                raise errors.ForbiddenError(request, "CHAT_OWNED_BY_OTHER")
             if chat.id in self.member:
                 raise errors.UserAlreadyParticipantError(request)
             self.member.add(chat.id)
@@ -167,6 +177,41 @@ def test_missing_chats_fail_and_requests_wait(db):
     assert state["username:flats"][0] == "requested"
     # Requested and failed chats wait before the next try.
     assert run(db, client)[0] == 0
+
+
+def test_chat_the_gateway_keeps_from_barabot_fails_and_the_chats_behind_it_are_joined(db, caplog):
+    # A t.me/c/... link is a chat ID, and tgmux answers CHAT_NOT_OWNED to a lookup by ID.
+    subscriptions.save(
+        db, user_id=USER, author="a", query="q", chats=["https://t.me/c/999/5", "@taken", "https://t.me/+abc", "@flats"]
+    )
+    client = FakeClient()
+    client.usernames["taken"] = channel(444, "Taken", megagroup=True)
+    client.not_ours = {-1000000000999, -1000000000444, -1000000000222}
+
+    with caplog.at_level(logging.WARNING):
+        _, joined = run(db, client)
+
+    assert joined == [-1000000000111]
+    state = chats(db)
+    assert state["id:-1000000000999"][0] == state["username:taken"][0] == state["invite:abc"][0] == "failed"
+    assert "cannot be joined by ID: use @username or an invite link" in caplog.text
+    assert "another tgmux integration owns this chat" in caplog.text
+    assert run(db, client)[0] == 0  # failed chats wait for FAILED_RETRY
+
+
+def test_unexpected_answer_about_one_chat_does_not_keep_the_others_out(db, caplog):
+    subscriptions.save(db, user_id=USER, author="a", query="q", chats=["@oddchat", "@flats"])
+    client = FakeClient()
+    client.usernames["oddchat"] = channel(555, "Odd", megagroup=True)
+    client.broken = {555}
+
+    with caplog.at_level(logging.WARNING), pytest.raises(errors.RPCError, match="INTERNAL"):
+        run(db, client)
+
+    state = chats(db)
+    assert state["username:oddchat"][0] == "pending"  # tried again next round
+    assert state["username:flats"][0] == "joined"
+    assert "Joining @oddchat raised" in caplog.text
 
 
 def test_requested_chat_is_joined_once_approved(db):
@@ -357,6 +402,19 @@ def test_failed_details_lookup_keeps_the_chat_joined_and_waits(db):
     assert run(db, client) == (1, [-1000000000555])
     assert chats(db)["id:-1000000000555"] == ("joined", -1000000000555, None)
     assert run(db, client)[0] == 0  # not asked again for DETAILS_REFRESH
+
+
+def test_details_of_a_chat_the_gateway_took_away_wait_and_the_next_chat_is_looked_up(db):
+    subscriptions.save(db, user_id=USER, author="a", query="q", chats=["-1000000000555", "-1000000000333"])
+    _mark_joined_without_title(db, "-1000000000555", days_ago=3)
+    _mark_joined_without_title(db, "-1000000000333", days_ago=3)
+    client = FakeClient()
+    client.not_ours = {-1000000000555}
+
+    assert run(db, client)[0] == 2
+    assert chats(db)["id:-1000000000555"] == ("joined", -1000000000555, None)
+    assert chats(db)["id:-1000000000333"] == ("joined", -1000000000333, "Old")
+    assert run(db, client)[0] == 0
 
 
 def details(db, value):
