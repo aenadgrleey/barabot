@@ -229,7 +229,7 @@ def test_start_points_the_menu_button_at_the_mini_app(tmp_path):
     assert isinstance(commands, SetBotCommandsRequest) and commands.lang_code == ""
     assert [c.command for c in commands.commands] == ["addsub", "removesub", "mcp", "lang"]
     assert isinstance(russian, SetBotCommandsRequest) and russian.lang_code == "ru"
-    assert russian.commands[0].description == "Добавить подписку"
+    assert russian.commands[0].description == "Описать, что искать"
 
 
 def _read_folder(db, slug, *children, title="Folder"):

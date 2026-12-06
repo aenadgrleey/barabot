@@ -24,6 +24,9 @@ A row:
 No event stores what the user typed. The drafts tables keep that, linked
 by session, for as long as they keep it.
 
+A user's first event also adds their row to `users`, which is how
+barabot/domains/bot/new_users.py knows someone new came.
+
 Recording an event never fails the action: `record` logs and moves on.
 An unknown name is a bug and raises, so tests catch it. `insert` writes
 inside the caller's transaction, for an event that must land together
@@ -107,6 +110,7 @@ def insert(
         "INSERT INTO events (user_id, surface, name, subscription_id, props) VALUES (?, ?, ?, ?, ?)",
         (user_id, surface, name, subscription_id, json.dumps(props, ensure_ascii=False, sort_keys=True)),
     )
+    conn.execute("INSERT OR IGNORE INTO users (user_id) VALUES (?)", (user_id,))
 
 
 def record(

@@ -99,6 +99,8 @@ python -m barabot spend --days 7    # total, per day and per user
 
 Every user action lands in the `events` table, kept forever, for analytics: commands and each step of `/addsub` and `/removesub`, subscriptions created, changed and removed on any surface, MCP tool calls and logins, Mini App opens, language picks, and the bot losing or regaining a user. A row has the time in UTC with milliseconds, the Telegram user, the surface (`bot`, `mcp` or `miniapp`), the event name, the subscription when there is one, and JSON props. Events never store what the user typed: draft events carry the `/addsub` session, which joins them to `draft_turns`. The catalog of names and props, and what each means, is `EVENTS` in [barabot/core/events.py](barabot/core/events.py); recording an unknown name raises. A failed write only logs a warning, so it never breaks the action.
 
+A user's first event also adds their row to `users`. Every five minutes `NewUsersReporter` logs how many people came at `notice`, which aenaut-notify forwards to Telegram, for example `3 new user(s): bot 2, mcp 1; 57 in total`. The surface is the one of each person's first event. A period without arrivals logs nothing. Users who were in the database before the table existed are not announced.
+
 There is no dashboard. An agent queries the production database read-only over ssh and charts the result, with the `barabot-analytics` skill in agent-home.
 
 ## Web server
