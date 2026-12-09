@@ -608,6 +608,21 @@ CASES: tuple[Case, ...] = (
         skip=("g_sofa_sell",),
         forbid=("381", "Марко"),
     ),
+    # ------------------------------------------------------------ dating
+    Case(
+        "dating_seeks_woman",
+        "dating",
+        "Ищу девушку с хорошей душой",
+        gold=P(
+            "женщина или девушка, которая ищет мужчину для знакомства или отношений",
+            "мужчина, который ищет девушку или женщину",
+            "знакомство для отношений",
+        ),
+        match=("d_woman_seeks_man", "d_woman_seeks_man_bg"),
+        skip=("d_man_seeks_woman", "d_man_seeks_man", "d_woman_seeks_friend", "h_room_grbavica"),
+        note="From stage, 2026-12-09: the draft's author was 'ищет партнёра для отношений', which never says the "
+        "author is a woman, so a man looking for a man matches.",
+    ),
     # ------------------------------------------------------------ switching topic, undoing
     Case(
         "refine_new_topic",
