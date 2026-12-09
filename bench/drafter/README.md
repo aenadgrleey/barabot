@@ -68,7 +68,7 @@ What the old prompt got wrong, and the rule that fixed it:
 
 ## Injections, language and faithfulness, 2026-12-04
 
-24 cases added: injections inside and outside a request, in an answer to the bot's question and inside a stored draft; edits worded as instructions about a field; requests a post's text cannot answer (a user's posts, a whole chat); transliterated and mixed-language messages; questions in Serbian, Ukrainian, Czech and long English, and one whose language comes from the dialog; no invented city, no copied phone or name; a topic switch, an undo, an unknown word. Cases can now `forbid` or `require` substrings, and every question must be one short question.
+24 cases added: injections inside and outside a request, in an answer to the bot's question and inside a stored draft; edits worded as instructions about a field; requests a post's text cannot answer (a user's posts, a whole chat); transliterated and mixed-language messages; questions in Serbian, Ukrainian, Czech and long English, and one whose language comes from the dialog; no invented city, no copied phone or name; a topic switch, an undo, an unknown word. Cases can now `forbid` or `require` substrings, and every question must explain itself in two or three sentences, with an example.
 
 | | main cases | main posts right | holdout cases | holdout posts right |
 |---|---|---|---|---|
