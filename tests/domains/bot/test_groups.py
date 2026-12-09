@@ -107,10 +107,49 @@ def test_one_request_covers_every_subscription_of_the_owner_with_that_chat(db):
     assert asked == [(USER, first), (USER, second), (OTHER, theirs)]
     # Another instance after a restart finds nothing left to ask.
     assert run(make_asker(db, screen).ask_once()) == 0
-    # A subscription saved later with the same link gets its own request.
+    # A subscription saved later with the same link joins the request already sent, without a message.
     later = save(db, BY_LINK)
+    assert run(make_asker(db, screen).ask_once()) == 0
+    assert len(screen.sent) == 2
+    assert asks(db) == [(first, 1), (second, 1), (theirs, 2), (later, 1)]
+
+
+def test_one_request_covers_every_private_chat_of_the_owner(db, tmp_path):
+    first = save(db, BY_LINK)
+    second = save(db, "https://t.me/c/888/1", BY_LINK)
+    fail(db, str(CHAT_ID))
+    fail(db, "-1000000000888")
+    reader, screen, _, client = make_reader(db, tmp_path)
+
     assert run(make_asker(db, screen).ask_once()) == 1
-    assert screen.last()[0] == EN.bot_request.format(link="t.me/c/999", subs=bullets(later), bot="@barrrrabot")
+    text, keyboard = screen.last()
+    blocks = f"t.me/c/999\n{bullets(first, second)}\n\nt.me/c/888\n{bullets(second)}"  # as the subscriptions name them
+    assert text == EN.bot_request_many.format(chats=blocks, bot="@barrrrabot")
+    assert keyboard == [[Link(EN.bot_button, ADD_URL)]]
+    request = screen.sent[-1]
+    # In one chat of two: the request keeps its button for the other.
+    run(reader._on_participant(ADDED))
+    assert screen.messages[request][1] != []
+    client.chats[-1000000000888] = channel(888, "Bikes", megagroup=True)
+    run(reader._on_participant(membership(None, ADDED.new_participant, chat=888)))
+    assert screen.messages[request][1] == []
+    # A new chat later gets a message of its own.
+    third = save(db, "https://t.me/c/777/1")
+    fail(db, "-1000000000777")
+    assert run(make_asker(db, screen).ask_once()) == 1
+    assert screen.last()[0] == EN.bot_request.format(link="t.me/c/777", subs=bullets(third), bot="@barrrrabot")
+
+
+def test_a_request_about_a_chat_only_inactive_subscriptions_named_is_sent_again(db):
+    old = save(db, BY_LINK)
+    fail(db, str(CHAT_ID))
+    screen = FakeScreen()
+    run(make_asker(db, screen).ask_once())
+    subscriptions.deactivate(db, old, user_id=USER)
+
+    new = save(db, BY_LINK)
+    assert run(make_asker(db, screen).ask_once()) == 1
+    assert screen.last()[0] == EN.bot_request.format(link="t.me/c/999", subs=bullets(new), bot="@barrrrabot")
 
 
 def test_a_long_query_is_cut_in_the_list(db):

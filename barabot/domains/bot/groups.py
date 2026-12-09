@@ -8,13 +8,16 @@ rules, and joins nothing on its own.
 
 `GroupAsker` finds, every round, the active subscriptions with a failed
 chat named by ID that it has not asked about, and sends each owner one
-message per chat, listing their subscriptions with it. Its button opens
+message for all such chats, each with the owner's subscriptions naming it.
+A subscription saved later with a chat the owner was already asked about
+joins that request quietly: the chat's line in it stays as it was, and the
+"I'm in" message once the bot is added lists every subscription. Its button opens
 t.me/<bot>?startgroup: Telegram lists the groups where the user may add
 members and adds the bot to the one they pick. Members see only Telegram's
-"X added the bot" line. `bot_asks` keeps what was asked, a row per
-subscription and chat, so a restart does not ask again and a subscription
-saved later with the same link still gets its request. An owner the bot
-cannot write to is recorded as asked too, without a message.
+"X added the bot" line. The button stays until the bot is in every chat
+the message names. `bot_asks` keeps what was asked, a row per subscription
+and chat with the message, so a restart does not ask again. An owner the
+bot cannot write to is recorded as asked too, without a message.
 
 `GroupMembership` is the bot coming into and leaving groups:
 
@@ -119,13 +122,22 @@ def listed(subs: Sequence[Sub], t: Texts) -> str:
 
 
 @dataclass(frozen=True)
-class Ask:
-    """One request: a chat, its owner and their subscriptions nobody was asked about yet."""
+class Asked:
+    """A chat in a request, with the owner's subscriptions naming it."""
 
-    user_id: int
     chat: int  # chats.id
     chat_id: int  # the marked Telegram ID the subscriptions name
     subs: tuple[Sub, ...]
+    message_id: int | None = None  # the earlier request that covers the chat already; None for a new one
+
+
+@dataclass(frozen=True)
+class Ask:
+    """What to ask one owner: chats for a new message, and subscriptions to add to earlier requests quietly."""
+
+    user_id: int
+    new: tuple[Asked, ...]
+    known: tuple[Asked, ...]
 
 
 @dataclass(frozen=True)
@@ -180,44 +192,41 @@ class GroupAsker:
         pass
 
     async def ask_once(self) -> int:
-        """Ask every owner about every chat they were not asked about; return how many requests that was."""
+        """Ask every owner about every chat they were not asked about; return how many messages that took."""
         due = await asyncio.to_thread(self._due)
-        asked = 0
+        sent = 0
         for planned in due:
             async with self._lock:
-                # The bot may have come into the chat since the list was read.
-                now = {ask.chat: ask for ask in await asyncio.to_thread(self._due, planned.user_id)}
-                ask = now.get(planned.chat)
+                # The bot may have come into a chat since the list was read.
+                ask = next(iter(await asyncio.to_thread(self._due, planned.user_id)), None)
                 if ask is None:
                     continue
-                message_id = await send_request(
-                    self._db_path,
-                    self._screen,
-                    await self._bot_link(),
-                    ask.user_id,
-                    ask.chat_id,
-                    ask.subs,
-                    removed=None,
-                )
+                message_id = None
+                if ask.new:
+                    message_id = await send_request(
+                        self._db_path, self._screen, await self._bot_link(), ask.user_id, ask.new
+                    )
+                    sent += 1
                 await asyncio.to_thread(self._record, ask, message_id)
-            asked += 1
             if message_id is not None:
-                log.info(
-                    "Asked user %s to add the bot to chat %s, for %d subscription(s)",
-                    ask.user_id,
-                    ask.chat_id,
-                    len(ask.subs),
-                )
-        return asked
+                log.info("Asked user %s to add the bot to %d chat(s)", ask.user_id, len(ask.new))
+        return sent
 
     def _due(self, user_id: int | None = None) -> list[Ask]:
-        """Requests to send, everyone's or one user's. Only a supergroup or a channel can take the bot this way."""
+        """What to ask, everyone or one user. Only a supergroup or a channel can take the bot this way.
+
+        A chat counts as asked about when a request of the owner's names it for a subscription still running.
+        """
         only = "" if user_id is None else "AND s.user_id = ? "
         conn = connect(self._db_path)
         try:
             rows = conn.execute(
-                "SELECT s.id, s.query, s.user_id, c.id AS chat, c.value FROM subscriptions s "
+                "SELECT s.id, s.query, s.user_id, c.id AS chat, c.value, e.message_id AS earlier, "
+                "e.subscription_id IS NOT NULL AS asked FROM subscriptions s "
                 "JOIN subscription_chats sc ON sc.subscription_id = s.id JOIN chats c ON c.id = sc.chat "
+                "LEFT JOIN bot_asks e ON e.rowid = ("
+                "  SELECT a.rowid FROM bot_asks a JOIN subscriptions o ON o.id = a.subscription_id "
+                "  WHERE a.chat = c.id AND o.user_id = s.user_id AND o.active = 1 ORDER BY a.at DESC LIMIT 1) "
                 "WHERE s.active = 1 AND c.kind = 'id' AND c.status = 'failed' AND c.chat_id < ? "
                 f"AND NOT EXISTS (SELECT 1 FROM chats r WHERE r.chat_id = c.chat_id AND r.status IN {READ_SQL}) "
                 "AND NOT EXISTS (SELECT 1 FROM bot_asks a WHERE a.subscription_id = s.id AND a.chat = c.id) "
@@ -226,51 +235,82 @@ class GroupAsker:
             ).fetchall()
         finally:
             conn.close()
-        groups: dict[tuple[int, int, int], list[Sub]] = {}
+        owners: dict[int, dict[int, Asked]] = {}
         for row in rows:
-            groups.setdefault((row["user_id"], row["chat"], int(row["value"])), []).append(Sub(row["id"], row["query"]))
-        return [Ask(user_id, chat, chat_id, tuple(subs)) for (user_id, chat, chat_id), subs in groups.items()]
+            by_chat = owners.setdefault(row["user_id"], {})
+            earlier = row["earlier"] if row["asked"] else None
+            current = by_chat.get(row["chat"]) or Asked(row["chat"], int(row["value"]), (), earlier)
+            by_chat[row["chat"]] = Asked(
+                current.chat, current.chat_id, (*current.subs, Sub(row["id"], row["query"])), earlier
+            )
+        asked = {(row["user_id"], row["chat"]) for row in rows if row["asked"]}
+        return [
+            Ask(
+                user_id,
+                new=tuple(a for a in by_chat.values() if (user_id, a.chat) not in asked),
+                known=tuple(a for a in by_chat.values() if (user_id, a.chat) in asked),
+            )
+            for user_id, by_chat in owners.items()
+        ]
 
     def _record(self, ask: Ask, message_id: int | None) -> None:
         conn = connect(self._db_path)
         try:
             with transaction(conn):
-                for sub in ask.subs:
-                    conn.execute(
-                        "INSERT OR IGNORE INTO bot_asks (subscription_id, chat, message_id) VALUES (?, ?, ?)",
-                        (sub.id, ask.chat, message_id),
-                    )
-                    if message_id is not None:
-                        recorded.insert(conn, ask.user_id, "bot", "group.asked", subscription_id=sub.id)
+                for asked in ask.new:
+                    for sub in asked.subs:
+                        conn.execute(
+                            "INSERT OR IGNORE INTO bot_asks (subscription_id, chat, message_id) VALUES (?, ?, ?)",
+                            (sub.id, asked.chat, message_id),
+                        )
+                        if message_id is not None:
+                            recorded.insert(conn, ask.user_id, "bot", "group.asked", subscription_id=sub.id)
+                for asked in ask.known:
+                    for sub in asked.subs:
+                        conn.execute(
+                            "INSERT OR IGNORE INTO bot_asks (subscription_id, chat, message_id) VALUES (?, ?, ?)",
+                            (sub.id, asked.chat, asked.message_id),
+                        )
         finally:
             conn.close()
 
 
 async def send_request(
-    db_path: Path,
-    screen: Screen,
-    bot_link: str,
-    user_id: int,
-    chat_id: int,
-    subs: Sequence[Sub],
-    *,
-    removed: str | None,
+    db_path: Path, screen: Screen, bot_link: str, user_id: int, chats: Sequence[Asked]
 ) -> int | None:
-    """Ask the owner to add the bot, or, with the chat's title as `removed`, to add it back.
+    """Ask the owner to add the bot to these chats, in one message.
 
     The message ID, or None when the bot cannot write to the owner, who is then marked unreachable.
     """
-    t = texts(await asyncio.to_thread(language.get, db_path, user_id))
-    bot, subs_text = handle(bot_link), listed(subs, t)
-    if removed is None:
-        text = t.bot_request.format(link=chat_link(chat_id), subs=subs_text, bot=bot)
+    t = await _texts(db_path, user_id)
+    bot = handle(bot_link)
+    if len(chats) == 1:
+        text = t.bot_request.format(link=chat_link(chats[0].chat_id), subs=listed(chats[0].subs, t), bot=bot)
     else:
-        text = t.bot_removed.format(title=removed, subs=subs_text, bot=bot)
+        blocks = "\n\n".join(f"{chat_link(asked.chat_id)}\n{listed(asked.subs, t)}" for asked in chats)
+        text = t.bot_request_many.format(chats=blocks, bot=bot)
+    return await _send(db_path, screen, bot_link, user_id, text, t)
+
+
+async def send_removed(
+    db_path: Path, screen: Screen, bot_link: str, user_id: int, title: str, subs: Sequence[Sub]
+) -> int | None:
+    """Tell the owner the bot was removed from a chat, with the button to add it back."""
+    t = await _texts(db_path, user_id)
+    text = t.bot_removed.format(title=title, subs=listed(subs, t), bot=handle(bot_link))
+    return await _send(db_path, screen, bot_link, user_id, text, t)
+
+
+async def _texts(db_path: Path, user_id: int) -> Texts:
+    return texts(await asyncio.to_thread(language.get, db_path, user_id))
+
+
+async def _send(db_path: Path, screen: Screen, bot_link: str, user_id: int, text: str, t: Texts) -> int | None:
     try:
         return await screen.send(user_id, text, [[Link(t.bot_button, add_url(bot_link))]])
     except (*UNREACHABLE, ValueError) as exc:  # ValueError: Telethon knows no such user
         reason = type(exc).__name__
-        log.warning("Cannot write to user %s about chat %s: %s", user_id, chat_id, reason)
+        log.warning("Cannot ask user %s to add the bot: %s", user_id, reason)
         await asyncio.to_thread(reach.mark_unreachable, db_path, user_id, reason)
         return None
 
@@ -380,14 +420,8 @@ class GroupMembership:
             log.info("Removed from chat %s (%s); it is not read any more", chat_id, title or "?")
             bot_link = await self._bot.link()
             for owner in owners:
-                message_id = await send_request(
-                    self._db_path,
-                    self._screen,
-                    bot_link,
-                    owner.user_id,
-                    chat_id,
-                    owner.subs,
-                    removed=title or chat_link(chat_id),
+                message_id = await send_removed(
+                    self._db_path, self._screen, bot_link, owner.user_id, title or chat_link(chat_id), owner.subs
                 )
                 if message_id is not None:
                     await asyncio.to_thread(self._asked_again, chat_id, owner, message_id)
@@ -557,9 +591,13 @@ def _owners(conn: Any, rows: Sequence[int]) -> tuple[Owner, ...]:
     ):
         subs.setdefault(row["user_id"], {})[row["id"]] = Sub(row["id"], row["query"])
     requests: dict[int, list[int]] = {}
+    # A request may name other chats too; its button stays while one of them is still not read.
     for row in conn.execute(
         "SELECT DISTINCT s.user_id, a.message_id FROM bot_asks a JOIN subscriptions s ON s.id = a.subscription_id "
-        f"WHERE a.chat IN ({marks}) AND a.message_id IS NOT NULL ORDER BY a.message_id",
+        f"WHERE a.chat IN ({marks}) AND a.message_id IS NOT NULL AND NOT EXISTS ("
+        "  SELECT 1 FROM bot_asks o JOIN subscriptions os ON os.id = o.subscription_id JOIN chats oc ON oc.id = o.chat "
+        f"  WHERE o.message_id = a.message_id AND os.user_id = s.user_id AND os.active = 1 AND oc.status NOT IN {READ_SQL}"
+        ") ORDER BY a.message_id",
         rows,
     ):
         requests.setdefault(row["user_id"], []).append(row["message_id"])

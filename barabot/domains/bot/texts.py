@@ -45,7 +45,8 @@ class Texts:
     unreadable: str  # {chats}
     bot_needed: str
     # groups.py, not in answer to anything; {bot} is @username, {link} the t.me/c link, {title} the chat's
-    bot_request: str  # {link}, {subs}, {bot}
+    bot_request: str  # {link}, {subs}, {bot}; one chat
+    bot_request_many: str  # {chats}, {bot}; a block per chat: its link, then its subscriptions
     bot_button: str
     bot_added: str  # {title}, {subs}; to every owner once the bot is in the chat
     bot_unnamed: str  # {title}; to whoever added the bot to a chat no subscription has
@@ -161,6 +162,11 @@ EN = Texts(
         "Subscriptions with this chat:\n{subs}\n\n"
         "Tap the button and pick this chat to add me there. I'll read it from then on. "
         "If its members can't add bots, ask an admin to add {bot}."
+    ),
+    bot_request_many=(
+        "These chats are private, and I'm not in them, so I can't read them:\n\n{chats}\n\n"
+        "Tap the button and pick one of them to add me there, then tap it again for each of the others. "
+        "I'll read each chat from then on. If a chat's members can't add bots, ask an admin to add {bot}."
     ),
     bot_button="Add the bot to the chat",
     bot_added='I\'m in "{title}" now and read its new messages. Subscriptions with this chat:\n{subs}',
@@ -278,6 +284,12 @@ RU = Texts(
         "Подписки с этим чатом:\n{subs}\n\n"
         "Нажмите на кнопку и выберите этот чат, чтобы добавить меня туда. С этого момента я буду его читать. "
         "Если участникам нельзя добавлять ботов, попросите администратора добавить {bot}."
+    ),
+    bot_request_many=(
+        "Эти чаты закрытые, и меня в них нет, поэтому читать их я не могу:\n\n{chats}\n\n"
+        "Нажмите на кнопку и выберите один из них, чтобы добавить меня туда, затем повторите для остальных. "
+        "С этого момента я буду читать каждый из них. Если участникам чата нельзя добавлять ботов, "
+        "попросите администратора добавить {bot}."
     ),
     bot_button="Добавить бота в чат",
     bot_added="Теперь я в чате «{title}» и читаю новые сообщения. Подписки с этим чатом:\n{subs}",
