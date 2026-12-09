@@ -4,8 +4,8 @@ Live NewMessage, MessageEdited and MessageDeleted events and the startup
 backfill all go through `MessageIngest`. Photos are downloaded before
 ingest, outside its lock, so processing can show them to Jev.
 
-The scraper reads WATCH_CHATS and every chat the `chats` table marks
-joined. It asks the database for each event, so a chat that `JoinerService`
+The scraper reads every chat the `chats` table marks joined_scraper,
+which is every chat a subscription named and the joiner joined. It asks the database for each event, so a chat that `JoinerService`
 joins is read from its next message on, with no state shared between them.
 Both get the same Telegram client from `__main__`; the scraper connects and
 disconnects it.
@@ -23,6 +23,7 @@ from telethon import TelegramClient, events
 from telethon.tl import types
 from telethon.tl.patched import Message
 
+from barabot.core.chats import READ_SQL
 from barabot.core.config import Config
 from barabot.core.db import connect
 from barabot.core.setup_hints import SCRAPER_COMMAND, has_local_scraper_authorization
@@ -42,7 +43,6 @@ class ScraperService:
         self.client = client
         self._photos = photos
         self._ingest = ingest
-        self._config_chats = frozenset(cfg.watch_chats)
         self._backfill: asyncio.Task[None] | None = None
 
     async def start(self) -> None:
@@ -84,24 +84,10 @@ class ScraperService:
         await self._ingest.mark_deleted(DeletedMessages(event.chat_id, list(event.deleted_ids)))
 
     async def _watching(self, chat_id: int) -> bool:
-        if chat_id in self._config_chats:
-            return True
         return await asyncio.to_thread(is_joined, self.cfg.db_path, chat_id)
 
     async def _with_photo(self, msg, seen: SeenMessage) -> SeenMessage:
-        """Add the downloaded file to a photo descriptor; a failed download is not fatal."""
-        if self._photos is None or not seen.media or seen.media[0].get("type") != "photo":
-            return seen
-        try:
-            info = await self._photos.download(self.client, msg)
-        except asyncio.CancelledError:
-            raise
-        except Exception:
-            log.warning("Could not download photo of %s/%s", seen.chat_id, seen.msg_id, exc_info=True)
-            return seen
-        if info is None:
-            return seen
-        return replace(seen, media=[{**seen.media[0], **info}])
+        return await with_photo(self._photos, self.client, msg, seen)
 
     async def _run_backfill(self) -> None:
         """Re-touch recent messages so listings missed while down get processed.
@@ -109,7 +95,7 @@ class ScraperService:
         Deletes that happened while the process was down are not seen:
         iter_messages simply does not return those messages.
         """
-        chats = self._config_chats | await asyncio.to_thread(joined_chat_ids, self.cfg.db_path)
+        chats = await asyncio.to_thread(joined_chat_ids, self.cfg.db_path, scraper_only=True)
         if not chats:
             log.info("No chats to watch yet; the joiner joins them as subscriptions name them")
         since = datetime.now(UTC) - timedelta(hours=self.cfg.backfill_hours)
@@ -131,20 +117,42 @@ class ScraperService:
             log.info("Backfilled %d message(s) from chat %s", count, chat_id)
 
 
+async def with_photo(photos: PhotoDownloader | None, client: TelegramClient, msg, seen: SeenMessage) -> SeenMessage:
+    """Add the downloaded file to a photo descriptor; a failed download is not fatal.
+
+    The bot uses it too, with its own client, for the chats it reads.
+    """
+    if photos is None or not seen.media or seen.media[0].get("type") != "photo":
+        return seen
+    try:
+        info = await photos.download(client, msg)
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        log.warning("Could not download photo of %s/%s", seen.chat_id, seen.msg_id, exc_info=True)
+        return seen
+    if info is None:
+        return seen
+    return replace(seen, media=[{**seen.media[0], **info}])
+
+
 def is_joined(db_path: Path, chat_id: int) -> bool:
     conn = connect(db_path)
     try:
-        row = conn.execute("SELECT 1 FROM chats WHERE chat_id = ? AND status = 'joined' LIMIT 1", (chat_id,)).fetchone()
+        row = conn.execute(
+            "SELECT 1 FROM chats WHERE chat_id = ? AND status = 'joined_scraper' LIMIT 1", (chat_id,)
+        ).fetchone()
         return row is not None
     finally:
         conn.close()
 
 
-def joined_chat_ids(db_path: Path) -> frozenset[int]:
-    """Chats joined so far, for the backfill."""
+def joined_chat_ids(db_path: Path, *, scraper_only: bool = False) -> frozenset[int]:
+    """Chats barabot reads. `scraper_only` leaves out the chats the bot reads, which the scraper account is not in."""
+    statuses = "('joined_scraper')" if scraper_only else READ_SQL
     conn = connect(db_path)
     try:
-        rows = conn.execute("SELECT chat_id FROM chats WHERE status = 'joined' AND chat_id IS NOT NULL")
+        rows = conn.execute(f"SELECT chat_id FROM chats WHERE status IN {statuses} AND chat_id IS NOT NULL")
         return frozenset(row["chat_id"] for row in rows)
     finally:
         conn.close()

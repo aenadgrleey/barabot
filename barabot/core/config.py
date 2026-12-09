@@ -44,13 +44,6 @@ def _int(name: str, default: int) -> int:
     return int(raw) if raw else default
 
 
-def _list(name: str) -> list[int]:
-    raw = os.getenv(name, "").strip()
-    if not raw:
-        return []
-    return [int(x.strip()) for x in raw.split(",") if x.strip()]
-
-
 @dataclass(frozen=True)
 class WebConfig:
     """The HTTP server behind PUBLIC_URL, from config/web.env. It serves the MCP connector and the Mini App."""
@@ -191,7 +184,6 @@ class Config:
     environment: DeployEnvironment
     api_id: int  # with api_hash: the Telegram application of the bot and a local scraper session
     api_hash: str
-    watch_chats: list[int]
     log_level: str
     backfill_hours: int
     decider: DeciderConfig
@@ -270,7 +262,6 @@ def load() -> Config:
         environment=environment,
         api_id=api_id,
         api_hash=api_hash,
-        watch_chats=_list("WATCH_CHATS"),
         log_level=log_level,
         backfill_hours=backfill_hours,
         decider=_decider(environment),

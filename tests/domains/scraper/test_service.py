@@ -18,7 +18,7 @@ def test_gateway_uses_registered_name_and_propagates_refusal(monkeypatch):
     client.is_connected = Mock(return_value=True)
     shared = Mock(return_value=client)
     monkeypatch.setitem(sys.modules, "tgmux", SimpleNamespace(SharedClient=shared))
-    cfg = SimpleNamespace(telegram=telegram.TelegramBackend.TGMUX.resolve(), watch_chats=[])
+    cfg = SimpleNamespace(telegram=telegram.TelegramBackend.TGMUX.resolve())
     scraper = service.ScraperService(cfg, service.make_client(cfg), ingest=AsyncMock())
 
     async def scenario():
@@ -52,7 +52,6 @@ def test_failed_optional_import_starts_local_telethon(monkeypatch, tmp_path, mod
         scraper_session_path=session,
         api_id=123,
         api_hash="a" * 32,
-        watch_chats=[],
         db_path=db,
         backfill_hours=0,
     )
@@ -78,7 +77,7 @@ def test_reads_a_chat_as_soon_as_the_database_marks_it_joined(tmp_path):
     db = tmp_path / "barabot.sqlite"
     migrate(db)
     subscriptions.save(db, user_id=1, author="a", query="q", chats=["@flats"])
-    cfg = SimpleNamespace(db_path=db, watch_chats=[-1000000000999])
+    cfg = SimpleNamespace(db_path=db)
     ingest = AsyncMock()
     scraper = service.ScraperService(cfg, AsyncMock(), ingest=ingest)
 
@@ -90,13 +89,13 @@ def test_reads_a_chat_as_soon_as_the_database_marks_it_joined(tmp_path):
         await scraper._on_message(message(-1000000000111))  # not joined yet
         conn = connect(db)
         with conn:
-            conn.execute("UPDATE chats SET status = 'joined', chat_id = -1000000000111")
+            conn.execute("UPDATE chats SET status = 'joined_scraper', chat_id = -1000000000111")
         conn.close()
         await scraper._on_message(message(-1000000000111))
-        await scraper._on_message(message(-1000000000999))  # from WATCH_CHATS
+        await scraper._on_message(message(-1000000000999))  # a chat no subscription names
 
     asyncio.run(scenario())
-    assert [call.args[0].chat_id for call in ingest.save_message.await_args_list] == [-1000000000111, -1000000000999]
+    assert [call.args[0].chat_id for call in ingest.save_message.await_args_list] == [-1000000000111]
 
 
 def test_empty_document_is_described_without_crashing():

@@ -258,7 +258,7 @@ def test_headless_backend_setting_survives_incremental_setup(tmp_path):
     assert "TELEGRAM_BACKEND=telethon" in path.read_text()
     assert setup.SETUP_COMMAND in setup.missing_setup_commands(tmp_path)
     with path.open("a") as stream:
-        stream.write("WATCH_CHATS=123\n")
+        stream.write("LOG_LEVEL=DEBUG\n")
     assert (
         asyncio.run(
             setup.setup(
@@ -274,5 +274,5 @@ def test_headless_backend_setting_survives_incremental_setup(tmp_path):
     assert set(path.read_text().splitlines()) == {
         "TELEGRAM_BACKEND=telethon",
         "BARABOT_ENV=prod",
-        "WATCH_CHATS=123",
+        "LOG_LEVEL=DEBUG",
     }

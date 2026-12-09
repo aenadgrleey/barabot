@@ -72,21 +72,29 @@ EVENTS: dict[str, str] = {
     # Every draft.* event also carries session (shared with draft_turns) and mode (add or edit);
     # an edit's events name the subscription.
     "draft.started": (
-        "/addsub, /editsub or the button under a request for an invite link opened a draft. props: described "
-        "(the first description came with the command), invite (true: the button; the draft starts at chats)"
+        "/addsub or /editsub opened a draft. props: described (the first description came with the command)"
     ),
     "draft.confirmed": "Confirm on a proposal; the draft moves to chats",
     "draft.chats_sent": (
         "A message while picking chats. props: found (chats taken), "
-        "unreadable (candidates that are not chats), invite_needed (t.me/c links and IDs of chats "
-        "the scraper has not joined, refused with a request for an invite link), chats (picked after it)"
+        "unreadable (candidates that are not chats), bot_needed (t.me/c links and IDs of chats "
+        "barabot does not read yet, taken with a note that the bot will ask to be added), chats (picked after it)"
     ),
     "draft.chat_tapped": "A tap on a chat button. props: picked (true: added a recent chat, false: took one out)",
     "draft.cancelled": "Cancel on a draft. props: stage (describe, proposed or chats)",
     "draft.saved": "Save stored the draft, after the API recorded subscription.*. props: chats",
-    "invite.asked": (
-        "The bot asked the owner for an invite link in place of a t.me/c link the joiner could not use; "
-        "the event names the subscription"
+    # The bot in group chats, see barabot/domains/bot/groups.py.
+    "group.asked": (
+        "The bot asked the owner to add it to a chat named by ID that the joiner could not enter. "
+        "One message covers every subscription of theirs with that chat; there is an event per subscription"
+    ),
+    "group.added": (
+        "The bot was added to a chat the owner's subscriptions name and reads it from now on; "
+        "an event per owner. props: subscriptions (theirs naming it)"
+    ),
+    "group.removed": (
+        "The bot was removed from a chat it read, and the owner got the button again; "
+        "an event per owner. props: subscriptions (theirs naming it)"
     ),
     "removesub.listed": "/removesub answered. props: search (words came with it), found (subscriptions shown)",
     "removesub.picked": "A subscription tapped in the /removesub list; the confirmation is shown",

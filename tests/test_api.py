@@ -108,7 +108,7 @@ def test_processing_finds_subscriptions_once_the_chat_is_resolved(api, tmp_path)
     sub = run(api.save_subscription(5, chats=["@prague_flats", "-100777"], **RENT))
     conn = connect(tmp_path / "barabot.sqlite")
     conn.execute(
-        "UPDATE chats SET chat_id = -100777, status = 'joined' WHERE kind = 'username' AND value = 'prague_flats'"
+        "UPDATE chats SET chat_id = -100777, status = 'joined_scraper' WHERE kind = 'username' AND value = 'prague_flats'"
     )
     conn.execute("INSERT INTO listings (chat_id, album, ref, rev, version) VALUES (-100777, 0, 1, 1, 1)")
     conn.close()

@@ -63,7 +63,6 @@ CONFIRM = PREFIX + "confirm"
 CANCEL = PREFIX + "cancel"
 SAVE = PREFIX + "save"
 CHAT = PREFIX + "chat:"  # + chat_key() of a picked or a recent chat
-INVITE = PREFIX + "invite:"  # + invite_data(): the button under the bot's request for an invite link
 
 MAX_CHATS = 50
 
@@ -87,7 +86,15 @@ class WebApp:
     url: str
 
 
-Keyboard = Sequence[Sequence[Callback | WebApp]]
+@dataclass(frozen=True)
+class Link:
+    """A button that opens a t.me link, such as the one that adds the bot to a group."""
+
+    text: str
+    url: str
+
+
+Keyboard = Sequence[Sequence[Callback | WebApp | Link]]
 
 
 class Screen(Protocol):
@@ -115,11 +122,6 @@ def extract_chats(text: str) -> tuple[list[str], list[str]]:
         except ValueError:
             bad[raw] = None
     return list(found), list(bad)
-
-
-def invite_data(subscription_id: int, chat_id: int) -> str:
-    """Callback data that opens the subscription's chats step without the chat named by this marked ID."""
-    return f"{INVITE}{subscription_id}:{chat_id}"
 
 
 def chat_key(chat: str) -> str:
@@ -243,8 +245,6 @@ class AddSubFlow:
         """A tap on one of the flow's buttons. Returns a short notice for the tap, if any."""
         async with self._locks[user_id]:
             t = await self._texts(user_id)
-            if data.startswith(INVITE):
-                return await self._replace_link(user_id, message_id, data.removeprefix(INVITE), t)
             draft = await self._get(user_id)
             if draft is None or draft.keyboard_msg_id != message_id:
                 await self._stale(user_id)
@@ -274,40 +274,6 @@ class AddSubFlow:
             await self._stale(user_id)
             await self._screen.clear_keyboard(user_id, message_id)
             return t.stale
-
-    async def _replace_link(self, user_id: int, message_id: int, target: str, t: Texts) -> str | None:
-        """The button under a request for an invite link, see invites.py.
-
-        The subscription becomes the user's draft at the chats step, without the chat that
-        cannot be joined. The user sends an invite link and saves, as in /editsub. The button
-        stays, so a cancelled draft can be opened again, until the chat is out of the subscription.
-        """
-        subscription_id, _, chat_id = target.partition(":")
-        try:
-            row = await self._api.get_subscription(user_id, int(subscription_id))
-            named = named_chats(row)
-            named.remove(ChatId(int(chat_id)))
-        except (SubscriptionNotFound, ValueError):  # removed, or the chat is already replaced
-            await self._stale(user_id)
-            await self._screen.clear_keyboard(user_id, message_id)
-            return t.stale
-        old = await self._get(user_id)
-        if old is not None and old.keyboard_msg_id is not None:
-            await self._screen.clear_keyboard(user_id, old.keyboard_msg_id)
-        draft = Draft(
-            user_id,
-            "chats",
-            author=row.author,
-            author_not=row.author_not,
-            query=row.query,
-            chats=tuple(str(ref) for ref in named),
-            subscription_id=row.id,
-            session=drafts.new_session(),
-        )
-        await self._event(draft, "draft.started", described=False, invite=True)
-        text, keyboard = await self._chats_screen(draft, t, t.invite_ask.format(id=row.id))
-        await self._save(replace(draft, keyboard_msg_id=await self._screen.send(user_id, text, keyboard)))
-        return None
 
     async def _describe(self, draft: Draft, text: str, t: Texts) -> None:
         user_id = draft.user_id
@@ -351,24 +317,23 @@ class AddSubFlow:
 
     async def _add_chats(self, draft: Draft, text: str, t: Texts) -> None:
         found, bad = extract_chats(text)
-        by_id = await self._unjoinable(found)
-        found = [chat for chat in found if chat not in by_id]
+        by_id = await self._unread_by_id(found)
         picked = len(dict.fromkeys([*draft.chats, *found]))
         await self._event(
             draft,
             "draft.chats_sent",
             found=len(found),
             unreadable=len(bad),
-            invite_needed=len(by_id),
+            bot_needed=len(by_id),
             chats=min(picked, MAX_CHATS),
         )
-        if not found and not bad and not by_id:
+        if not found and not bad:
             await self._screen.send(draft.user_id, t.not_found)
             return
         chats = list(dict.fromkeys([*draft.chats, *found]))
         notes = []
         if by_id:
-            notes.append(t.invite_needed)
+            notes.append(t.bot_needed)
         if bad:
             notes.append(t.unreadable.format(chats=", ".join(bad)))
         if len(chats) > MAX_CHATS:
@@ -379,12 +344,12 @@ class AddSubFlow:
         text, keyboard = await self._chats_screen(draft, t, " ".join(notes))
         await self._save(replace(draft, keyboard_msg_id=await self._screen.send(draft.user_id, text, keyboard)))
 
-    async def _unjoinable(self, chats: Sequence[str]) -> set[str]:
+    async def _unread_by_id(self, chats: Sequence[str]) -> set[str]:
         """The chats named by ID that barabot does not read yet.
 
         A t.me/c/... link carries only the chat's ID, and Telegram lets nobody into a chat
-        by ID. So the link works for a chat the scraper has already joined, and for any
-        other chat the user is asked for an invite link while still picking chats.
+        by ID. The link is kept: once the subscription is saved and the joiner fails it,
+        the owner gets a button that adds the bot to the chat, see groups.py.
         """
         ids = {ref.id: chat for chat in chats if isinstance(ref := parse_chat(chat), ChatId)}
         read = await asyncio.to_thread(drafts.read_chat_ids, self._db_path, list(ids))

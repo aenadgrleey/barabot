@@ -12,15 +12,15 @@ def test_start_counts_the_chats_the_scraper_reads(tmp_path, caplog):
     conn = connect(db)
     conn.execute(
         "INSERT INTO chats (kind, value, chat_id, status) VALUES "
-        "('id', '-1001', -1001, 'joined'), ('username', 'flats', -1002, 'joined'), "
+        "('id', '-1001', -1001, 'joined_scraper'), ('username', 'flats', -1002, 'joined_scraper'), "
         "('username', 'bikes', -1003, 'pending'), ('list', 'slug', NULL, 'expanded')"
     )
     conn.close()
-    cfg = SimpleNamespace(db_path=db, watch_chats=[-1001, -1009], decider=SimpleNamespace(name="jev", model=None))
+    cfg = SimpleNamespace(db_path=db, decider=SimpleNamespace(name="jev", model=None))
     with caplog.at_level(NOTICE):
         _announce_start(cfg, Budget(db, active=JEV, limit_usd=None, prices={JEV: 1.0}))
-    # -1001 from both, -1009 from WATCH_CHATS, -1002 joined; the pending and the folder are not read
-    assert "watching 3 chat(s)" in caplog.text
+    # -1001 and -1002 are joined; the pending chat and the folder are not read
+    assert "watching 2 chat(s)" in caplog.text
 
 
 def test_spend_command_prints_the_ledger_through_the_budget(tmp_path, monkeypatch, capsys):

@@ -131,13 +131,15 @@
 <table>
   <tr><th>Component</th><th>Kind</th><th>Owns</th></tr>
   <tr><td><code>ScraperService</code></td><td>Service</td><td>Telegram user connection via tgmux or Telethon, event handlers, startup backfill</td></tr>
+  <tr><td><code>BotScraper</code></td><td>Service</td><td>The second reader: the bot's own Telegram connection, in the chats users added it to (<code>joined_bot</code>). Live events only, into the same <code>to_seen</code>, <code>with_photo</code> and <code>MessageIngest</code> as <code>ScraperService</code></td></tr>
   <tr><td><code>BotService</code></td><td>Service</td><td>Bot API connection, message router, command and agent modes, subscription functions</td></tr>
-  <tr><td><code>JoinerService</code></td><td>Service</td><td>Joins the chats that subscriptions name, on the same Telegram client as the scraper, and marks them joined in <code>chats</code>; keeps each joined chat's title, @username and small photo (<code>media/chat-photos</code>, for the Mini App) up to date weekly</td></tr>
+  <tr><td><code>JoinerService</code></td><td>Service</td><td>Joins the chats that subscriptions name, on the same Telegram client as the scraper, and marks them <code>joined_scraper</code> in <code>chats</code>; keeps each joined chat's title, @username and small photo (<code>media/chat-photos</code>, for the Mini App) up to date weekly</td></tr>
+  <tr><td><code>GroupAsker</code>, <code>GroupMembership</code></td><td>Service</td><td>For a chat the joiner cannot enter by ID: ask its owners to add the bot, then mark the chat <code>joined_bot</code> once Telegram confirms the bot is in, and back to <code>failed</code> if it is removed. Prod only</td></tr>
   <tr><td><code>WebService</code></td><td>Service</td><td>The one HTTP server behind <code>PUBLIC_URL</code>. Mounts the Mini App app under <code>/app</code> and the MCP connector app at the root; knows nothing about either</td></tr>
   <tr><td>DBOS</td><td>Infrastructure</td><td>Workflow state in its own SQLite database at <code>data/dbos.sqlite</code>. We use SQLite in production too because load is small.</td></tr>
   <tr><td>Processing</td><td>DBOS workflows and steps</td><td>Listing assembly, subscription matching, and notification routing</td></tr>
 </table>
-<p>The processor is no longer a service. Its logic now lives in DBOS workflow steps. The services never call each other directly. The scraper and the joiner share the Telegram client that <code>__main__</code> creates, and the scraper reads the chats the joiner marks joined from the database. They meet only through DBOS and the database.</p>
+<p>The processor is no longer a service. Its logic now lives in DBOS workflow steps. The services never call each other directly. The scraper and the joiner share the Telegram client that <code>__main__</code> creates, and the scraper reads the chats the joiner marks <code>joined_scraper</code> from the database. They meet only through DBOS and the database.</p>
 
 <h2>Database tables</h2>
 <p>Application data lives in SQLite at <code>data/barabot.sqlite</code>. DBOS keeps its own system database separate.</p>

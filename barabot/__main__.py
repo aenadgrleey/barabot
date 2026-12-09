@@ -58,7 +58,7 @@ from barabot.core.web import WebService
 from barabot.domains.bot.client import TelethonSender, make_bot_client
 from barabot.domains.bot.drafter import Model, ModelDrafter
 from barabot.domains.bot.drafter.openrouter import OpenRouterModel
-from barabot.domains.bot.invites import InviteAsker
+from barabot.domains.bot.groups import GroupAsker, GroupMembership, require_group_reading
 from barabot.domains.bot.new_users import NewUsersReporter
 from barabot.domains.bot.notifier import Notifier
 from barabot.domains.bot.service import BotService, TelethonScreen
@@ -70,6 +70,7 @@ from barabot.domains.processor.listing import ListingProcessor
 from barabot.domains.processor.matching import Decider
 from barabot.domains.processor.stats import StatsReporter
 from barabot.domains.scraper import JoinerService, ScraperService
+from barabot.domains.scraper.bot_scraper import BotScraper
 from barabot.domains.scraper.ingest import MessageIngest
 from barabot.domains.scraper.joiner import ChatJoiner
 from barabot.domains.scraper.mirror import MirrorJoiner, MirrorScraper, Source
@@ -125,7 +126,7 @@ def _check_config() -> int:
         return 2
     scraper = f"mirror:{cfg.mirror_from}" if cfg.mirror_from else cfg.telegram.backend
     print(
-        f"barabot config ok: scraper={scraper} watch_chats={len(cfg.watch_chats)} "
+        f"barabot config ok: scraper={scraper} "
         f"log_level={cfg.log_level} decider={cfg.decider.name} web={cfg.web.public_url} mcp={cfg.web.mcp_url}"
     )
     return 0
@@ -193,15 +194,19 @@ def _build_services(
         source = Source(cfg.mirror_from)
         services = [MirrorScraper(cfg, source, ingest), JoinerService(MirrorJoiner(cfg.db_path, source, chat_photos))]
     else:
-        # One Telegram user session for reading and joining. ScraperService connects it,
-        # so it comes first and stops last.
+        # Two readers into the one ingest: the scraper account, which ScraperService connects, so it
+        # comes first and stops last, and the bot, in the chats users added it to. BotService below
+        # connects the bot; the bot's services come before it, so their handlers are there for the
+        # updates caught up on connect. The lock keeps a claim, a request and the bot reader in step.
         tg_client = make_client(cfg)
+        groups_lock = asyncio.Lock()
         services = [
             ScraperService(cfg, tg_client, ingest, photos),
+            BotScraper(cfg.db_path, bot.client, ingest, photos, chat_photos, lock=groups_lock),
             JoinerService(ChatJoiner(cfg.db_path, tg_client, chat_photos)),
-            # Asks for an invite link where this joiner could not enter a chat by ID. It writes
-            # through the bot, which BotService below connects before any service runs.
-            InviteAsker(cfg.db_path, TelethonScreen(bot)),
+            # Where this joiner cannot enter a chat by ID: ask the owners to add the bot, and take it in.
+            GroupAsker(cfg.db_path, TelethonScreen(bot), bot.link, lock=groups_lock),
+            GroupMembership(cfg.db_path, bot, TelethonScreen(bot), chat_photos, lock=groups_lock),
         ]
     # The Mini App's language menu switches the bot's language too.
     bot_service = BotService(cfg, bot, menu_url=miniapp.page_url(cfg.web.public_url), drafter=drafter)
@@ -241,8 +246,8 @@ def _announce_start(cfg: Config, budget: Budget) -> None:
         active = conn.execute("SELECT count(*) FROM subscriptions WHERE active = 1").fetchone()[0]
     finally:
         conn.close()
-    # The same chats the scraper reads: WATCH_CHATS and every chat the joiner has joined.
-    watched = frozenset(cfg.watch_chats) | joined_chat_ids(cfg.db_path)
+    # Every chat barabot reads, through the scraper account or the bot.
+    watched = joined_chat_ids(cfg.db_path)
     limit = f"${budget.limit_usd:.2f}" if budget.limit_usd else "no limit"
     notice(
         log,
@@ -272,6 +277,9 @@ async def _run_barabot() -> None:
     decider: Decider | None = None
     drafter: ModelDrafter | None = None
     try:
+        if cfg.mirror_from is None:
+            # Before the migration: the database must stay as the previous release left it if this refuses.
+            require_group_reading(_bot_token(cfg))
         db.migrate(cfg.db_path)
         budget = _build_budget(cfg)
         adopted = budget.adopt_unledgered()
@@ -437,8 +445,6 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     p_scraper = sub.add_parser("scraper", help="One-off scraper commands. Stop barabot.service first.")
     scraper_sub = p_scraper.add_subparsers(dest="scraper_cmd", required=True)
-    p_join = scraper_sub.add_parser("join", help="Join chats and print their IDs for WATCH_CHATS.")
-    p_join.add_argument("targets", nargs="+", help="@username or t.me link")
     p_sample = scraper_sub.add_parser("sample", help="Dump recent messages of a chat as JSON lines.")
     p_sample.add_argument("chat", help="@username or chat ID")
     p_sample.add_argument("--limit", type=int, default=200)
@@ -532,12 +538,6 @@ def main(argv: Sequence[str] | None = None) -> int:
 
         cfg = _load_config_or_exit()
         _configure_logging("WARNING")
-        if args.scraper_cmd == "join":
-            joined = asyncio.run(admin.join(cfg, args.targets))
-            for chat in joined:
-                print(f"{chat['id']}  {chat['kind']:16}  {chat['status']:16}  {chat['title']}  ({chat['target']})")
-            print("WATCH_CHATS=" + ",".join(str(chat["id"]) for chat in joined))
-            return 0
         count = asyncio.run(admin.sample(cfg, _chat_arg(args.chat), args.limit, args.out))
         print(f"{count} message(s) written to {args.out}")
         return 0
