@@ -43,10 +43,16 @@ class Texts:
     chats_more: str
     not_found: str
     unreadable: str  # {chats}
-    invite_needed: str
-    invite_request: str  # {id}, {link}; sent by invites.py, not in answer to anything
-    invite_button: str
-    invite_ask: str  # {id}, above the chats step the button opens
+    bot_needed: str
+    # groups.py, not in answer to anything; {bot} is @username, {link} the t.me/c link, {title} the chat's
+    bot_request: str  # {link}, {subs}, {bot}; one chat
+    bot_request_many: str  # {chats}, {bot}; a block per chat: its link, then its subscriptions
+    bot_button: str
+    bot_added: str  # {title}, {subs}; to every owner once the bot is in the chat
+    bot_unnamed: str  # {title}; to whoever added the bot to a chat no subscription has
+    bot_not_needed: str  # {title}; to whoever added the bot to a chat the scraper account reads already
+    bot_removed: str  # {title}, {subs}, {bot}
+    sub_line: str  # {id}, {query}; one subscription in {subs}, which has a line for each
     too_many: str  # {max}
     no_chats: str
     stale: str
@@ -147,20 +153,33 @@ EN = Texts(
     chats_more="Tap a chat to take it out, send more chats, or press Save.",
     not_found="I found no chats in that. Send @usernames or t.me links.",
     unreadable="I couldn't read {chats}.",
-    invite_needed=(
-        "A t.me/c/… link leads to a message in a private chat, and I can't join a chat by it. "
-        "Send an invite link to that chat instead; it starts with t.me/+."
+    bot_needed=(
+        "A t.me/c/… link leads to a private chat I don't read yet. "
+        "Once you save, I'll send a button that adds me there."
     ),
-    invite_request=(
-        "I couldn't join the chat from the link {link} in subscription #{id}. It leads to a message "
-        "in a private chat, and nobody can join a chat by such a link.\n\n"
-        "Tap the button and send an invite link to that chat; it starts with t.me/+."
+    bot_request=(
+        "The chat from the link {link} is private, and I'm not in it, so I can't read it.\n\n"
+        "Subscriptions with this chat:\n{subs}\n\n"
+        "Tap the button and pick this chat to add me there. I'll read it from then on. "
+        "If its members can't add bots, ask an admin to add {bot}."
     ),
-    invite_button="Change subscription",  # the Mini App names the same action so
-    invite_ask=(
-        "Send an invite link to the chat; it starts with t.me/+. "
-        "It goes into subscription #{id} in place of the old link."
+    bot_request_many=(
+        "These chats are private, and I'm not in them, so I can't read them:\n\n{chats}\n\n"
+        "Tap the button and pick one of them to add me there, then tap it again for each of the others. "
+        "I'll read each chat from then on. If a chat's members can't add bots, ask an admin to add {bot}."
     ),
+    bot_button="Add the bot to the chat",
+    bot_added='I\'m in "{title}" now and read its new messages. Subscriptions with this chat:\n{subs}',
+    bot_unnamed=(
+        'No subscription has "{title}", so I\'m leaving it. '
+        "Add the chat to a subscription first, and I'll send a button that adds me there."
+    ),
+    bot_not_needed='I already read "{title}" without being in it, so I\'m leaving it.',
+    bot_removed=(
+        'I was removed from "{title}", so these subscriptions get nothing from it now:\n{subs}\n\n'
+        "To add me back, tap the button and pick the chat, or ask an admin to add {bot}."
+    ),
+    sub_line="• #{id} {query}",
     too_many="A subscription takes up to {max} chats; I kept the first {max}.",
     no_chats="Add at least one chat first.",
     stale="This button is outdated.",
@@ -256,19 +275,34 @@ RU = Texts(
     chats_more="Нажмите на чат, чтобы убрать его, пришлите ещё чаты или нажмите «Сохранить».",
     not_found="Чатов здесь не нашлось. Пришлите @username или ссылки t.me.",
     unreadable="Не удалось разобрать: {chats}.",
-    invite_needed=(
-        "Ссылка вида t.me/c/… ведёт на сообщение в закрытом чате, вступить по ней нельзя. "
-        "Пришлите ссылку-приглашение в этот чат, она начинается с t.me/+."
+    bot_needed=(
+        "Ссылка вида t.me/c/… ведёт в закрытый чат, которого я пока не читаю. "
+        "После сохранения я пришлю кнопку, чтобы добавить меня туда."
     ),
-    invite_request=(
-        "В подписке №{id} не получилось подключить чат по ссылке {link}. Она ведёт на сообщение "
-        "в закрытом чате, а вступить в чат по такой ссылке нельзя.\n\n"
-        "Нажмите на кнопку и пришлите ссылку-приглашение в этот чат, она начинается с t.me/+."
+    bot_request=(
+        "Чат по ссылке {link} закрытый, и меня в нём нет, поэтому читать его я не могу.\n\n"
+        "Подписки с этим чатом:\n{subs}\n\n"
+        "Нажмите на кнопку и выберите этот чат, чтобы добавить меня туда. С этого момента я буду его читать. "
+        "Если участникам нельзя добавлять ботов, попросите администратора добавить {bot}."
     ),
-    invite_button="Изменить подписку",
-    invite_ask=(
-        "Пришлите ссылку-приглашение в чат, она начинается с t.me/+. Она попадёт в подписку №{id} вместо старой ссылки."
+    bot_request_many=(
+        "Эти чаты закрытые, и меня в них нет, поэтому читать их я не могу:\n\n{chats}\n\n"
+        "Нажмите на кнопку и выберите один из них, чтобы добавить меня туда, затем повторите для остальных. "
+        "С этого момента я буду читать каждый из них. Если участникам чата нельзя добавлять ботов, "
+        "попросите администратора добавить {bot}."
     ),
+    bot_button="Добавить бота в чат",
+    bot_added="Теперь я в чате «{title}» и читаю новые сообщения. Подписки с этим чатом:\n{subs}",
+    bot_unnamed=(
+        "Чата «{title}» нет ни в одной подписке, поэтому я из него выхожу. "
+        "Сначала добавьте чат в подписку, и я пришлю кнопку, чтобы добавить меня туда."
+    ),
+    bot_not_needed="Чат «{title}» я читаю и без этого, поэтому из него выхожу.",
+    bot_removed=(
+        "Меня удалили из чата «{title}», и эти подписки больше ничего из него не получают:\n{subs}\n\n"
+        "Чтобы вернуть меня, нажмите на кнопку и выберите чат или попросите администратора добавить {bot}."
+    ),
+    sub_line="• №{id} {query}",
     too_many="В подписке может быть до {max} чатов, оставлены первые {max}.",
     no_chats="Сначала добавьте хотя бы один чат.",
     stale="Эта кнопка устарела.",

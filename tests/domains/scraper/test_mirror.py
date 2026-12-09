@@ -41,7 +41,6 @@ def stage(tmp_path: Path) -> SimpleNamespace:
     cfg = SimpleNamespace(
         db_path=root / "data" / "barabot.sqlite",
         media_dir=root / "data" / "media",
-        watch_chats=[],
         backfill_hours=6,
     )
     migrate(cfg.db_path)
@@ -96,8 +95,8 @@ def stage_messages(stage) -> dict[int, tuple[str, int]]:
         conn.close()
 
 
-def test_copies_recent_messages_of_watched_chats_only(stage, prod) -> None:
-    stage.watch_chats = [FLATS]
+def test_copies_recent_messages_of_read_chats_only(stage, prod) -> None:
+    put_chat(stage.db_path, "id", str(FLATS), "joined_scraper", FLATS)
     put_message(prod, FLATS, 1, hours_ago=1, text="flat for rent")
     put_message(prod, FLATS, 2, hours_ago=10, text="older than the backfill")
     put_message(prod, JOBS, 3, hours_ago=1, text="another chat")
@@ -110,7 +109,7 @@ def test_copies_recent_messages_of_watched_chats_only(stage, prod) -> None:
 
 
 def test_follows_edits_and_deletes_and_ignores_what_is_unchanged(stage, prod) -> None:
-    stage.watch_chats = [FLATS]
+    put_chat(stage.db_path, "id", str(FLATS), "joined_scraper", FLATS)
     put_message(prod, FLATS, 1, hours_ago=1, text="v1")
     put_message(prod, FLATS, 2, hours_ago=1, text="stays")
     scraper, scheduled = mirror(stage, prod)
@@ -131,7 +130,7 @@ def test_a_chat_joined_later_is_read_from_when_it_was_joined(stage, prod) -> Non
     asyncio.run(scraper.run_once(NOW))
     put_message(prod, FLATS, 1, hours_ago=2, text="before the join")
     put_message(prod, FLATS, 2, hours_ago=-0.001, text="after the join")
-    put_chat(stage.db_path, "id", str(FLATS), "joined", FLATS)
+    put_chat(stage.db_path, "id", str(FLATS), "joined_scraper", FLATS)
 
     asyncio.run(scraper.run_once(NOW + timedelta(seconds=10)))
 
@@ -139,7 +138,7 @@ def test_a_chat_joined_later_is_read_from_when_it_was_joined(stage, prod) -> Non
 
 
 def test_copies_photo_files_and_drops_the_file_prod_never_got(stage, prod) -> None:
-    stage.watch_chats = [FLATS]
+    put_chat(stage.db_path, "id", str(FLATS), "joined_scraper", FLATS)
     prod.media_dir.mkdir(parents=True)
     (prod.media_dir / "5-x.jpg").write_bytes(b"jpeg")
     put_message(prod, FLATS, 1, hours_ago=1, media=[{"type": "photo", "id": 5, "file": "5-x.jpg", "w": 800, "h": 600}])
@@ -175,8 +174,10 @@ def stage_chats(stage) -> dict[str, tuple]:
 def test_joins_the_chats_prod_reads_and_fails_the_rest(stage, prod, tmp_path) -> None:
     prod.chat_photos.mkdir(parents=True)
     (prod.chat_photos / "77.jpg").write_bytes(b"jpeg")
-    put_chat(prod.db_path, "username", "flats", "joined", FLATS, title="Flats", username="Flats", photo="77.jpg")
-    put_chat(prod.db_path, "invite", "abc", "joined", JOBS, title="Jobs", username="praguejobs")
+    put_chat(
+        prod.db_path, "username", "flats", "joined_scraper", FLATS, title="Flats", username="Flats", photo="77.jpg"
+    )
+    put_chat(prod.db_path, "invite", "abc", "joined_scraper", JOBS, title="Jobs", username="praguejobs")
     put_chat(prod.db_path, "username", "pending", "requested")
     subscriptions.save(
         stage.db_path, user_id=USER, author="a", query="q", chats=["@flats", "@praguejobs", "@pending", "@unknown"]
@@ -187,8 +188,8 @@ def test_joins_the_chats_prod_reads_and_fails_the_rest(stage, prod, tmp_path) ->
     asyncio.run(joiner.run_once())
 
     assert stage_chats(stage) == {
-        "username:flats": ("joined", FLATS, "Flats", "Flats", "77.jpg"),
-        "username:praguejobs": ("joined", JOBS, "Jobs", "praguejobs", None),
+        "username:flats": ("joined_scraper", FLATS, "Flats", "Flats", "77.jpg"),
+        "username:praguejobs": ("joined_scraper", JOBS, "Jobs", "praguejobs", None),
         "username:pending": ("requested", None, None, None, None),
         "username:unknown": ("failed", None, None, None, None),
     }
@@ -202,19 +203,19 @@ def test_a_chat_prod_joins_later_is_joined_on_the_next_round(stage, prod) -> Non
     asyncio.run(joiner.run_once())
     assert stage_chats(stage)["username:flats"][0] == "failed"
 
-    put_chat(prod.db_path, "username", "flats", "joined", FLATS, title="Flats")
+    put_chat(prod.db_path, "username", "flats", "joined_scraper", FLATS, title="Flats")
     conn = connect(stage.db_path)
     conn.execute("UPDATE chats SET updated_at = datetime('now', '-2 minutes')")
     conn.close()
     asyncio.run(joiner.run_once())
 
-    assert stage_chats(stage)["username:flats"][:2] == ("joined", FLATS)
+    assert stage_chats(stage)["username:flats"][:2] == ("joined_scraper", FLATS)
 
 
 def test_a_folder_gets_the_children_prod_expanded(stage, prod) -> None:
     folder = put_chat(prod.db_path, "list", "slug1", "expanded", title="Prague")
-    put_chat(prod.db_path, "username", "flats", "joined", FLATS, title="Flats", parent_id=folder)
-    put_chat(prod.db_path, "id", str(JOBS), "joined", JOBS, title="Jobs", parent_id=folder)
+    put_chat(prod.db_path, "username", "flats", "joined_scraper", FLATS, title="Flats", parent_id=folder)
+    put_chat(prod.db_path, "id", str(JOBS), "joined_scraper", JOBS, title="Jobs", parent_id=folder)
     sub = subscriptions.save(stage.db_path, user_id=USER, author="a", query="q", chats=["t.me/addlist/slug1"]).id
     joiner = MirrorJoiner(stage.db_path, prod, stage.media_dir / "chat-photos")
 
@@ -222,10 +223,48 @@ def test_a_folder_gets_the_children_prod_expanded(stage, prod) -> None:
 
     chats = stage_chats(stage)
     assert chats["list:slug1"][:3] == ("expanded", None, "Prague")
-    assert chats["username:flats"][:2] == ("joined", FLATS)
-    assert chats[f"id:{JOBS}"][:2] == ("joined", JOBS)
+    assert chats["username:flats"][:2] == ("joined_scraper", FLATS)
+    assert chats[f"id:{JOBS}"][:2] == ("joined_scraper", JOBS)
     conn = connect(stage.db_path)
     named = conn.execute("SELECT count(*) FROM subscription_chats WHERE subscription_id = ?", (sub,)).fetchone()[0]
     conn.close()
     assert named == 3
     assert ChatStatus.EXPANDED == "expanded"
+
+
+def test_a_chat_prod_stops_reading_is_dropped_on_the_next_round(stage, prod) -> None:
+    put_chat(prod.db_path, "id", "-1000000000999", "joined_bot", -1000000000999, title="Flats", bot_added_by=USER)
+    subscriptions.save(stage.db_path, user_id=USER, author="a", query="q", chats=["https://t.me/c/999/5"])
+    joiner = MirrorJoiner(stage.db_path, prod, stage.media_dir / "chat-photos")
+    asyncio.run(joiner.run_once())
+    assert stage_chats(stage)["id:-1000000000999"][:3] == ("joined_bot", -1000000000999, "Flats")
+
+    # Prod's bot was removed from the chat.
+    conn = connect(prod.db_path)
+    conn.execute("UPDATE chats SET status = 'failed', bot_added_by = NULL")
+    conn.close()
+    asyncio.run(joiner.run_once())
+
+    assert stage_chats(stage)["id:-1000000000999"][0] == "failed"
+
+
+def test_prod_before_its_migration_still_counts_as_reading(stage, prod) -> None:
+    """Stage may start on the split statuses a minute before prod migrates its `joined` rows."""
+    conn = connect(prod.db_path)
+    conn.execute("DROP TABLE chats")
+    conn.execute(
+        "CREATE TABLE chats (id INTEGER PRIMARY KEY, kind TEXT, value TEXT, chat_id INTEGER, title TEXT, "
+        "username TEXT, photo TEXT, details_at TEXT, parent_id INTEGER, status TEXT, updated_at TEXT)"
+    )
+    conn.execute(
+        "INSERT INTO chats (kind, value, chat_id, title, username, status) "
+        f"VALUES ('username', 'flats', {FLATS}, 'Flats', 'Flats', 'joined')"
+    )
+    conn.close()
+    subscriptions.save(stage.db_path, user_id=USER, author="a", query="q", chats=["@flats"])
+    joiner = MirrorJoiner(stage.db_path, prod, stage.media_dir / "chat-photos")
+
+    asyncio.run(joiner.run_once())
+    asyncio.run(joiner.run_once())  # the round that re-checks read chats against prod
+
+    assert stage_chats(stage)["username:flats"][:3] == ("joined_scraper", FLATS, "Flats")

@@ -20,7 +20,8 @@ chats against prod's `chats` table: a chat prod has joined is joined here
 with its ID, title, @username and photo; a folder prod has expanded gets
 the same children. A chat prod does not read fails with a reason the Mini
 App shows. Lookups are local, so failed and requested chats are tried
-again every round instead of once a day.
+again every round instead of once a day. A joined chat is looked up every
+round too: prod stops reading a chat when its bot is removed from one.
 
 Prod's database is opened read-only. SQLite still writes the shared-memory
 index of a WAL database for its read locks, which is why the stage unit
@@ -38,8 +39,9 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from barabot.core.chats import ChatId, ChatList, ChatStatus, Username, ref_to_row
+from barabot.core.chats import READ_SQL, ChatId, ChatList, ChatRef, ChatStatus, Username, ref_from_row, ref_to_row
 from barabot.core.config import Config
+from barabot.core.db import connect
 from barabot.domains.scraper.ingest import MessageIngest
 from barabot.domains.scraper.joiner import ChatJoiner, Child, Details, Outcome
 from barabot.domains.scraper.model.event import DeletedMessages, SeenMessage
@@ -52,6 +54,9 @@ EDIT_WINDOW = timedelta(hours=24)  # how far back edits and deletes are followed
 RETRY_NOW = "-1 minutes"  # failed and requested chats are due again after a minute
 JOIN_MARGIN = timedelta(minutes=1)  # a chat joined after start is read from this long before the round that sees it
 
+# Prod's statuses that mean it reads a chat. 'joined' is how prod said it before the bot read chats:
+# stage and prod deploy one after the other, so for a minute prod may not have migrated yet.
+_PROD_READS = "('joined_scraper', 'joined_bot', 'joined')"
 NOT_READ = "prod barabot does not read this chat; add it to a prod subscription first"
 
 
@@ -112,7 +117,6 @@ class MirrorScraper:
         self._source = source
         self._ingest = ingest
         self._interval = interval
-        self._config_chats = frozenset(cfg.watch_chats)
         self._since: dict[int, datetime] = {}  # per chat: the oldest message date to copy
         self._first_round = True
         self._task: asyncio.Task[None] | None = None
@@ -151,7 +155,7 @@ class MirrorScraper:
     async def run_once(self, now: datetime | None = None) -> int:
         """Copy what changed in prod since the last round; return how many events were ingested."""
         now = now or datetime.now(UTC)
-        chats = self._config_chats | await asyncio.to_thread(joined_chat_ids, self.cfg.db_path)
+        chats = await asyncio.to_thread(joined_chat_ids, self.cfg.db_path)
         start = now - timedelta(hours=self.cfg.backfill_hours) if self._first_round else now - JOIN_MARGIN
         self._first_round = False
         count = 0
@@ -207,8 +211,6 @@ class MirrorScraper:
         return saved, deleted
 
     def _seen(self, chat_id: int, bound: str) -> dict[int, _Seen]:
-        from barabot.core.db import connect
-
         conn = connect(self.cfg.db_path)
         try:
             rows = conn.execute(
@@ -232,6 +234,8 @@ class MirrorScraper:
 class MirrorJoiner(ChatJoiner):
     """Resolves stage's chats against the chats prod has joined; never touches Telegram."""
 
+    _DETAILED = READ_SQL  # stage copies the details of every chat prod reads, whoever reads it there
+
     def __init__(self, db_path: Path, source: Source, photos_dir: Path, *, interval: float = POLL_INTERVAL) -> None:
         super().__init__(db_path, None, photos_dir, pause=0.0, interval=interval, retry=(RETRY_NOW, RETRY_NOW))
         self._source = source
@@ -245,15 +249,36 @@ class MirrorJoiner(ChatJoiner):
             outcome = await asyncio.to_thread(self._resolve, chat.ref)
             if outcome.status is chat.status:
                 continue  # still not readable; not worth a write and a log line every round
-            await asyncio.to_thread(self._save, chat.id, outcome)
-            if outcome.status is ChatStatus.JOINED:
+            await asyncio.to_thread(self._save, chat.id, outcome, chat.status)
+            if outcome.status.read:
                 log.info("Joined %s (%s) as chat %s from prod", chat.ref, outcome.title or "?", outcome.chat_id)
             else:
                 log.info("Cannot read %s yet: %s", chat.ref, outcome.reason or outcome.status)
+        # Prod can stop reading a chat, when its bot is removed from one, or read it another way. Stage follows.
+        changed = 0
+        for row_id, ref, status in await asyncio.to_thread(self._read_here):
+            outcome = await asyncio.to_thread(self._resolve, ref)
+            if outcome.status is not status:
+                await asyncio.to_thread(self._save, row_id, outcome, status)
+                log.info("Prod reads %s differently now: %s", ref, outcome.reason or outcome.status)
+                changed += 1
         stale = await asyncio.to_thread(self._stale)
         for row_id, chat_id in stale:
             await asyncio.to_thread(self._save_details, row_id, self._details(chat_id))
-        return len(due) + len(stale)
+        return len(due) + changed + len(stale)
+
+    def _read_here(self) -> list[tuple[int, ChatRef, ChatStatus]]:
+        """Stage's read chats that active subscriptions name, folder rows aside."""
+        conn = connect(self._db_path)
+        try:
+            rows = conn.execute(
+                f"SELECT c.id, c.kind, c.value, c.status FROM chats c WHERE c.status IN {READ_SQL} AND c.kind != 'list' "
+                "AND EXISTS (SELECT 1 FROM subscription_chats sc JOIN subscriptions s ON s.id = sc.subscription_id "
+                "            WHERE sc.chat = c.id AND s.active = 1)"
+            ).fetchall()
+        finally:
+            conn.close()
+        return [(row["id"], ref_from_row(row["kind"], row["value"]), ChatStatus(row["status"])) for row in rows]
 
     def _find(self, conn: sqlite3.Connection, ref) -> sqlite3.Row | None:
         kind, value = ref_to_row(ref)
@@ -264,11 +289,11 @@ class MirrorJoiner(ChatJoiner):
         match ref:
             case Username(name):
                 return conn.execute(
-                    "SELECT * FROM chats WHERE lower(username) = ? AND status = 'joined' LIMIT 1", (name,)
+                    f"SELECT * FROM chats WHERE lower(username) = ? AND status IN {_PROD_READS} LIMIT 1", (name,)
                 ).fetchone()
             case ChatId(chat_id):
                 return conn.execute(
-                    "SELECT * FROM chats WHERE chat_id = ? AND status = 'joined' LIMIT 1", (chat_id,)
+                    f"SELECT * FROM chats WHERE chat_id = ? AND status IN {_PROD_READS} LIMIT 1", (chat_id,)
                 ).fetchone()
         return None
 
@@ -295,7 +320,7 @@ class MirrorJoiner(ChatJoiner):
             outcome = _outcome(folder) if folder is None or folder["status"] == ChatStatus.FAILED else _waiting()
             if outcome.status is status:
                 return
-            self._save(row_id, outcome)
+            self._save(row_id, outcome, status)
             log.info("Cannot read folder %s yet: %s", ref, outcome.reason)
             return
         joined = self._save_expansion(
@@ -307,7 +332,7 @@ class MirrorJoiner(ChatJoiner):
         conn = self._source.connect()
         try:
             row = conn.execute(
-                "SELECT title, username, photo FROM chats WHERE chat_id = ? AND status = 'joined' "
+                f"SELECT title, username, photo FROM chats WHERE chat_id = ? AND status IN {_PROD_READS} "
                 "ORDER BY details_at IS NULL, details_at DESC LIMIT 1",
                 (chat_id,),
             ).fetchone()
@@ -330,8 +355,11 @@ def _outcome(row: sqlite3.Row | None) -> Outcome:
     if row is None:
         return Outcome(ChatStatus.FAILED, reason=NOT_READ)
     match row["status"]:
-        case ChatStatus.JOINED:
-            return Outcome(ChatStatus.JOINED, row["chat_id"], row["title"])
+        case ChatStatus.JOINED_SCRAPER | ChatStatus.JOINED_BOT:
+            # Stage keeps prod's status, so its Mini App shows who reads the chat on prod.
+            return Outcome(ChatStatus(row["status"]), row["chat_id"], row["title"])
+        case "joined":  # prod before its migration, see _PROD_READS
+            return Outcome(ChatStatus.JOINED_SCRAPER, row["chat_id"], row["title"])
         case ChatStatus.FAILED:
             return Outcome(ChatStatus.FAILED, row["chat_id"], row["title"], reason="prod could not join it either")
         case _:

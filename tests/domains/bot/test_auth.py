@@ -120,3 +120,12 @@ class TestVerifyToken:
             auth.verify_token(TOKEN, opener=fail)
 
         assert TOKEN not in str(caught.value)
+
+
+def test_verify_token_reads_what_botfather_allows_in_groups() -> None:
+    def opener(request: object, timeout: float):
+        result = {"id": 42, "username": "safe_bot", "can_join_groups": True, "can_read_all_group_messages": False}
+        return FakeResponse({"ok": True, "result": result})
+
+    identity = auth.verify_token(TOKEN, opener=opener)
+    assert (identity.can_join_groups, identity.can_read_all_group_messages) == (True, False)

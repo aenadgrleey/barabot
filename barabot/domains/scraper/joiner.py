@@ -11,14 +11,20 @@ it takes the chats that an active subscription points to and that are
     requested   a join request waits for an admin; tried again every REQUESTED_RETRY
     failed      tried again every FAILED_RETRY, in case the chat changed
 
-joins them one at a time and writes back the status, the chat ID and the
-title. Then every joined chat whose details were never looked up, or not
+joins them one at a time and writes back the status, `joined_scraper` on
+success, the chat ID and the title. Then every joined chat whose details were never looked up, or not
 for DETAILS_REFRESH, gets its title, @username and small photo from
 Telegram; the photo goes to the chat photos directory, where the Mini App
 reads it. A new column with no details_at is how all chats get them once.
 The database is the only link to the scraper: it reads every chat
-marked joined. The scraper connects the client, so it starts before the
+marked joined_scraper. The scraper connects the client, so it starts before the
 joiner and stops after it.
+
+A chat named by ID can only fail here, unless the scraper is in it already.
+Its owner is asked to add the bot instead, see barabot/domains/bot/groups.py,
+and the bot then reads it, as `joined_bot`. The joiner leaves such a chat
+alone: it does not write its status and does not look it up. A write
+happens only if the row still has the status the round read.
 
 A folder link (`t.me/addlist/<slug>`) is read once: its channels are
 joined like any other chat, each becomes a `chats` row whose `parent_id`
@@ -39,7 +45,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from telethon import errors, functions, types, utils
+from telethon import TelegramClient, errors, functions, types, utils
 
 from barabot.core.chats import ChatId, ChatList, ChatRef, ChatStatus, Invite, Username, ref_from_row
 from barabot.core.db import connect, transaction
@@ -76,7 +82,7 @@ _SLUG_GONE = ("INVITE_SLUG_EXPIRED", "INVITE_SLUG_EMPTY")
 # barabot already owns it, so a t.me/c/... link cannot bring in a new chat.
 _NOT_OURS = {
     "CHAT_NOT_OWNED": "tgmux has not given barabot this chat, and a chat cannot be joined by ID: "
-    "use @username or an invite link",
+    "its owner is asked to add the bot",
     "CHAT_OWNED_BY_OTHER": "another tgmux integration owns this chat",
 }
 
@@ -108,7 +114,7 @@ class Child:
 
 
 def _joined(entity: Any) -> Outcome:
-    return Outcome(ChatStatus.JOINED, utils.get_peer_id(entity), getattr(entity, "title", None))
+    return Outcome(ChatStatus.JOINED_SCRAPER, utils.get_peer_id(entity), getattr(entity, "title", None))
 
 
 @dataclass(frozen=True)
@@ -165,7 +171,7 @@ async def join(client: Any, ref: ChatRef) -> Outcome:
                 except ValueError:
                     return Outcome(
                         ChatStatus.FAILED,
-                        reason="not a member, and a chat cannot be joined by ID: use @username or an invite link",
+                        reason="not a member, and a chat cannot be joined by ID: its owner is asked to add the bot",
                     )
                 if getattr(entity, "left", False):
                     await client(functions.channels.JoinChannelRequest(entity))
@@ -205,6 +211,9 @@ async def join(client: Any, ref: ChatRef) -> Outcome:
 
 
 class ChatJoiner:
+    # The chats whose details this joiner keeps: the scraper's. The bot keeps those of the chats it reads.
+    _DETAILED = "('joined_scraper')"
+
     def __init__(
         self,
         db_path: Path,
@@ -272,11 +281,11 @@ class ChatJoiner:
 
     async def _try(self, chat: Due) -> None:
         if isinstance(chat.ref, ChatList):
-            await self._expand(chat.id, chat.ref)
+            await self._expand(chat.id, chat.ref, chat.status)
             return
         outcome = await join(self._client, chat.ref)
-        await asyncio.to_thread(self._save, chat.id, outcome)
-        if outcome.status is ChatStatus.JOINED and outcome.chat_id is not None:
+        await asyncio.to_thread(self._save, chat.id, outcome, chat.status)
+        if outcome.status is ChatStatus.JOINED_SCRAPER and outcome.chat_id is not None:
             log.info("Joined %s (%s) as chat %s", chat.ref, outcome.title or "?", outcome.chat_id)
         elif outcome.status is ChatStatus.REQUESTED:
             log.info("Asked to join %s; waiting for an admin", chat.ref)
@@ -302,29 +311,9 @@ class ChatJoiner:
         log.info("Chat %s is %s (@%s)", chat_id, details.title or "?", details.username or "-")
 
     async def _photo(self, entity: Any) -> str | None:
-        """Download the chat's small photo once per photo; its file name, or None without one."""
-        photo = getattr(entity, "photo", None)
-        if not isinstance(photo, types.ChatPhoto):
-            return None
-        name = f"{photo.photo_id}.jpg"
-        path = self._photos_dir / name
-        if path.exists():
-            return name
-        self._photos_dir.mkdir(parents=True, exist_ok=True)
-        part = self._photos_dir / f"{name}.part"
-        try:
-            saved = await self._client.download_profile_photo(entity, file=str(part), download_big=False)
-        except errors.FloodWaitError:
-            raise
-        except errors.RPCError as exc:
-            log.warning("Cannot download the photo of chat %s: %s", utils.get_peer_id(entity), type(exc).__name__)
-            return None
-        if not saved:
-            return None
-        Path(saved).replace(path)
-        return name
+        return await download_chat_photo(self._client, entity, self._photos_dir)
 
-    async def _expand(self, row_id: int, ref: ChatList) -> None:
+    async def _expand(self, row_id: int, ref: ChatList, status: ChatStatus) -> None:
         """Read a folder once, join its channels, and write them in one transaction."""
         try:
             result = await self._client(functions.chatlists.CheckChatlistInviteRequest(ref.slug))
@@ -332,7 +321,7 @@ class ChatJoiner:
             if not _unusable_slug(exc):
                 raise
             outcome = Outcome(ChatStatus.FAILED, reason=_reason(exc))
-            await asyncio.to_thread(self._save, row_id, outcome)
+            await asyncio.to_thread(self._save, row_id, outcome, status)
             log.warning("Cannot read folder %s: %s", ref, outcome.reason)
             return
         title = await self._folder_title(result)
@@ -344,7 +333,7 @@ class ChatJoiner:
             )
         if not channels:
             outcome = Outcome(ChatStatus.FAILED, title=title, reason="the folder contains no channels")
-            await asyncio.to_thread(self._save, row_id, outcome)
+            await asyncio.to_thread(self._save, row_id, outcome, status)
             log.warning("Cannot expand %s: %s", ref, outcome.reason)
             return
         children: list[Child] = []
@@ -407,14 +396,17 @@ class ChatJoiner:
             conn.close()
 
     def _stale(self) -> list[tuple[int, int]]:
-        """Joined chats of active subscriptions due a details lookup, never looked up first, as (row ID, chat ID)."""
+        """Joined chats of active subscriptions due a details lookup, never looked up first, as (row ID, chat ID).
+
+        The bot fills in the chats it reads itself; the scraper account is not in them.
+        """
         conn = connect(self._db_path)
         try:
             rows = conn.execute(
                 "SELECT c.id, c.chat_id FROM chats c "
                 "WHERE EXISTS (SELECT 1 FROM subscription_chats sc JOIN subscriptions s ON s.id = sc.subscription_id "
                 "              WHERE sc.chat = c.id AND s.active = 1) "
-                "AND c.status = 'joined' AND c.chat_id IS NOT NULL "
+                f"AND c.status IN {self._DETAILED} AND c.chat_id IS NOT NULL "
                 "AND (c.details_at IS NULL OR c.details_at <= datetime('now', ?)) "
                 "ORDER BY c.details_at IS NOT NULL, c.details_at, c.id",
                 (DETAILS_REFRESH,),
@@ -439,14 +431,15 @@ class ChatJoiner:
         finally:
             conn.close()
 
-    def _save(self, row_id: int, outcome: Outcome) -> None:
+    def _save(self, row_id: int, outcome: Outcome, was: ChatStatus) -> None:
+        """Write a join's outcome, unless the row changed while the joiner tried it: the bot may have come in."""
         conn = connect(self._db_path)
         try:
             with transaction(conn):
                 conn.execute(
                     "UPDATE chats SET status = ?, chat_id = COALESCE(?, chat_id), title = COALESCE(?, title), "
-                    "updated_at = datetime('now') WHERE id = ?",
-                    (outcome.status.value, outcome.chat_id, outcome.title, row_id),
+                    "updated_at = datetime('now') WHERE id = ? AND status = ?",
+                    (outcome.status.value, outcome.chat_id, outcome.title, row_id, was.value),
                 )
         finally:
             conn.close()
@@ -477,7 +470,7 @@ class ChatJoiner:
                     )
                     conn.execute(
                         "UPDATE chats SET title = ?, parent_id = COALESCE(parent_id, ?), chat_id = ?, status = ?, "
-                        "updated_at = datetime('now') WHERE kind = ? AND value = ?",
+                        "updated_at = datetime('now') WHERE kind = ? AND value = ? AND status != 'joined_bot'",
                         (
                             child.outcome.title,
                             parent_id,
@@ -496,11 +489,38 @@ class ChatJoiner:
                         "SELECT sc.subscription_id, ? FROM subscription_chats sc WHERE sc.chat = ?",
                         (child_id, parent_id),
                     )
-                    if child.outcome.status is ChatStatus.JOINED and child.outcome.chat_id is not None:
+                    if child.outcome.status is ChatStatus.JOINED_SCRAPER and child.outcome.chat_id is not None:
                         joined.append(child.outcome.chat_id)
         finally:
             conn.close()
         return joined
+
+
+async def download_chat_photo(client: TelegramClient, entity: Any, photos_dir: Path) -> str | None:
+    """Download a chat's small photo once per photo; its file name, or None without one.
+
+    The joiner calls it with the scraper's client, the bot with its own for the chats it reads.
+    """
+    photo = getattr(entity, "photo", None)
+    if not isinstance(photo, types.ChatPhoto):
+        return None
+    name = f"{photo.photo_id}.jpg"
+    path = photos_dir / name
+    if path.exists():
+        return name
+    photos_dir.mkdir(parents=True, exist_ok=True)
+    part = photos_dir / f"{name}.part"
+    try:
+        saved = await client.download_profile_photo(entity, file=str(part), download_big=False)
+    except errors.FloodWaitError:
+        raise
+    except errors.RPCError as exc:
+        log.warning("Cannot download the photo of chat %s: %s", utils.get_peer_id(entity), type(exc).__name__)
+        return None
+    if not saved:
+        return None
+    Path(saved).replace(path)
+    return name
 
 
 class JoinerService:

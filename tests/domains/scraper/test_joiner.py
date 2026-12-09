@@ -132,17 +132,17 @@ def test_joins_every_kind_of_chat_and_watches_it(db):
         chats=["@flats", "https://t.me/+abc", "-1000000000333", "-1000000000444"],
     )
     client = FakeClient()
-    client.ids[-1000000000444] = channel(444, "Watched", megagroup=True)  # a member already, via WATCH_CHATS
+    client.ids[-1000000000444] = channel(444, "Watched", megagroup=True)  # a member already
     tried, joined = run(db, client)
 
     assert tried == 8  # four joins, then four details lookups
     assert sorted(joined) == [-1000000000444, -1000000000333, -1000000000222, -1000000000111]
     assert chats(db) == {
-        "username:flats": ("joined", -1000000000111, "Flats"),
-        "invite:abc": ("joined", -1000000000222, "Private"),
-        "id:-1000000000333": ("joined", -1000000000333, "Old"),
+        "username:flats": ("joined_scraper", -1000000000111, "Flats"),
+        "invite:abc": ("joined_scraper", -1000000000222, "Private"),
+        "id:-1000000000333": ("joined_scraper", -1000000000333, "Old"),
         # A member already: looked up, not joined again.
-        "id:-1000000000444": ("joined", -1000000000444, "Watched"),
+        "id:-1000000000444": ("joined_scraper", -1000000000444, "Watched"),
     }
     assert {type(r).__name__ for r in client.requests} == {"JoinChannelRequest", "ImportChatInviteRequest"}
 
@@ -155,7 +155,7 @@ def test_already_a_member_counts_as_joined(db):
     client = FakeClient()
     client.member = {111, 222}
     run(db, client)
-    assert chats(db)["username:flats"][0] == chats(db)["invite:abc"][0] == "joined"
+    assert chats(db)["username:flats"][0] == chats(db)["invite:abc"][0] == "joined_scraper"
     assert chats(db)["invite:abc"][1] == -1000000000222
 
 
@@ -194,7 +194,7 @@ def test_chat_the_gateway_keeps_from_barabot_fails_and_the_chats_behind_it_are_j
     assert joined == [-1000000000111]
     state = chats(db)
     assert state["id:-1000000000999"][0] == state["username:taken"][0] == state["invite:abc"][0] == "failed"
-    assert "cannot be joined by ID: use @username or an invite link" in caplog.text
+    assert "cannot be joined by ID: its owner is asked to add the bot" in caplog.text
     assert "another tgmux integration owns this chat" in caplog.text
     assert run(db, client)[0] == 0  # failed chats wait for FAILED_RETRY
 
@@ -210,7 +210,7 @@ def test_unexpected_answer_about_one_chat_does_not_keep_the_others_out(db, caplo
 
     state = chats(db)
     assert state["username:oddchat"][0] == "pending"  # tried again next round
-    assert state["username:flats"][0] == "joined"
+    assert state["username:flats"][0] == "joined_scraper"
     assert "Joining @oddchat raised" in caplog.text
 
 
@@ -227,7 +227,7 @@ def test_requested_chat_is_joined_once_approved(db):
     client.member = {111}  # the admin approved
     _, joined = run(db, client)
     assert joined == [-1000000000111]
-    assert chats(db)["username:flats"][0] == "joined"
+    assert chats(db)["username:flats"][0] == "joined_scraper"
 
 
 def test_only_chats_of_active_subscriptions_are_joined(db):
@@ -278,8 +278,8 @@ def test_folder_link_expands_into_its_channels_once(db):
 
     assert (parent["status"], parent["title"]) == ("expanded", "Flats folder")
     assert [tuple(r) for r in children] == [
-        ("username", "flats", -1000000000111, "Flats", "joined", parent["id"]),
-        ("id", "-1000000000444", -1000000000444, "NoUsername", "joined", parent["id"]),
+        ("username", "flats", -1000000000111, "Flats", "joined_scraper", parent["id"]),
+        ("id", "-1000000000444", -1000000000444, "NoUsername", "joined_scraper", parent["id"]),
     ]
     # Both subscriptions that named the folder name each extracted chat.
     assert {tuple(r) for r in links} == {
@@ -363,14 +363,14 @@ def test_service_joins_until_stopped(db):
         await joiner.stop()
 
     asyncio.run(asyncio.wait_for(scenario(), 5))
-    assert chats(db)["username:flats"][0] == ChatStatus.JOINED
+    assert chats(db)["username:flats"][0] == ChatStatus.JOINED_SCRAPER
 
 
 def _mark_joined_without_title(db, value, days_ago):
     conn = connect(db)
     try:
         conn.execute(
-            "UPDATE chats SET status = 'joined', chat_id = CAST(value AS INTEGER), title = NULL, "
+            "UPDATE chats SET status = 'joined_scraper', chat_id = CAST(value AS INTEGER), title = NULL, "
             "updated_at = datetime('now', ?) WHERE kind = 'id' AND value = ?",
             (f"-{days_ago} days", value),
         )
@@ -380,7 +380,7 @@ def _mark_joined_without_title(db, value, days_ago):
 
 
 def test_joined_chat_without_details_gets_them_looked_up(db):
-    # Older code marked WATCH_CHATS joined without asking Telegram, so they had no title.
+    # Older code marked chats joined without asking Telegram, so they had no title.
     subscriptions.save(db, user_id=USER, author="a", query="q", chats=["-1000000000333"])
     _mark_joined_without_title(db, "-1000000000333", days_ago=3)
     client = FakeClient()
@@ -389,7 +389,7 @@ def test_joined_chat_without_details_gets_them_looked_up(db):
 
     assert tried == 1
     assert joined == [-1000000000333]
-    assert chats(db)["id:-1000000000333"] == ("joined", -1000000000333, "Old")
+    assert chats(db)["id:-1000000000333"] == ("joined_scraper", -1000000000333, "Old")
     assert client.requests == []  # looked up, not joined
     assert run(db, client)[0] == 0
 
@@ -400,7 +400,7 @@ def test_failed_details_lookup_keeps_the_chat_joined_and_waits(db):
     client = FakeClient()  # does not know chat 555
 
     assert run(db, client) == (1, [-1000000000555])
-    assert chats(db)["id:-1000000000555"] == ("joined", -1000000000555, None)
+    assert chats(db)["id:-1000000000555"] == ("joined_scraper", -1000000000555, None)
     assert run(db, client)[0] == 0  # not asked again for DETAILS_REFRESH
 
 
@@ -412,8 +412,8 @@ def test_details_of_a_chat_the_gateway_took_away_wait_and_the_next_chat_is_looke
     client.not_ours = {-1000000000555}
 
     assert run(db, client)[0] == 2
-    assert chats(db)["id:-1000000000555"] == ("joined", -1000000000555, None)
-    assert chats(db)["id:-1000000000333"] == ("joined", -1000000000333, "Old")
+    assert chats(db)["id:-1000000000555"] == ("joined_scraper", -1000000000555, None)
+    assert chats(db)["id:-1000000000333"] == ("joined_scraper", -1000000000333, "Old")
     assert run(db, client)[0] == 0
 
 
@@ -460,7 +460,7 @@ def test_details_are_refreshed_and_a_photo_is_downloaded_once(db):
     client.usernames["flats"] = channel(111, "Flats renamed", photo=7, megagroup=True)
 
     assert run(db, client)[0] == 1
-    assert chats(db)["username:flats"] == ("joined", -1000000000111, "Flats renamed")
+    assert chats(db)["username:flats"] == ("joined_scraper", -1000000000111, "Flats renamed")
     assert details(db, "flats") == (None, "7.jpg")
     assert client.downloads == [7]  # the same photo is not fetched again
 
@@ -478,6 +478,6 @@ def test_adding_a_folder_later_links_the_chats_already_watched(db):
 
     [row] = subscriptions.list_all(db, user_id=USER)
     assert [(str(c.ref), c.status.value, str(c.folder) if c.folder else None) for c in row.chats] == [
-        ("@flats", "joined", "https://t.me/addlist/Flats_2026"),
+        ("@flats", "joined_scraper", "https://t.me/addlist/Flats_2026"),
         ("https://t.me/addlist/Flats_2026", "expanded", None),
     ]

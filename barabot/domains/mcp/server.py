@@ -204,8 +204,10 @@ def build_server(
     async def list_subscriptions() -> dict[str, Any]:
         """List the user's subscriptions with the status of each chat.
 
-        Chat status: pending (barabot has not joined yet), joined (watching),
-        requested (waiting for a chat admin to approve), failed (no such chat or joining failed).
+        Chat status: pending (barabot has not joined yet), joined_scraper (watching, barabot's account is in the
+        chat), joined_bot (watching, the user added the barabot bot to the chat), requested (waiting for a chat admin
+        to approve), failed (no such chat or joining failed; for a private chat linked by t.me/c/..., the bot asks
+        the user in Telegram to add it there).
         """
         user_id = await called("list_subscriptions")
         rows = await api.list_subscriptions(user_id)

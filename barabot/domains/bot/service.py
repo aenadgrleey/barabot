@@ -56,7 +56,7 @@ from barabot.api import BarabotApi
 from barabot.core.config import Config
 from barabot.core.events import arecord
 from barabot.domains.bot import language, reach
-from barabot.domains.bot.addsub import PREFIX, AddSubFlow, Callback, Keyboard, WebApp
+from barabot.domains.bot.addsub import PREFIX, AddSubFlow, Callback, Keyboard, Link, WebApp
 from barabot.domains.bot.client import TelethonSender
 from barabot.domains.bot.drafter import Drafter
 from barabot.domains.bot.language import LANGS, Lang
@@ -95,19 +95,15 @@ def markup(keyboard: Keyboard | None) -> ReplyInlineMarkup | None:
     """
     if not keyboard:
         return None
-    return ReplyInlineMarkup(
-        [
-            KeyboardInlineButtonRow(
-                [
-                    Button.inline(button.text, button.data.encode())
-                    if isinstance(button, Callback)
-                    else KeyboardInlineButton(button.text, InlineButtonTypeWebView(button.url))
-                    for button in row
-                ]
-            )
-            for row in keyboard
-        ]
-    )
+    return ReplyInlineMarkup([KeyboardInlineButtonRow([_button(button) for button in row]) for row in keyboard])
+
+
+def _button(button: Callback | WebApp | Link):
+    if isinstance(button, Callback):
+        return Button.inline(button.text, button.data.encode())
+    if isinstance(button, Link):
+        return Button.url(button.text, button.url)
+    return KeyboardInlineButton(button.text, InlineButtonTypeWebView(button.url))
 
 
 class TelethonScreen:

@@ -29,10 +29,22 @@ _ADDLIST = re.compile(r"tg://addlist\?slug=([^&#]+)(?:[&#].*)?", re.IGNORECASE)
 
 class ChatStatus(StrEnum):
     PENDING = "pending"  # not joined yet
-    JOINED = "joined"  # the scraper account is a member
+    JOINED_SCRAPER = "joined_scraper"  # the scraper account is a member and reads it
+    JOINED_BOT = "joined_bot"  # a user added the bot, which reads it, see barabot/domains/bot/groups.py
     REQUESTED = "requested"  # waiting for an admin to approve the join request
     FAILED = "failed"  # the chat does not exist or joining failed
     EXPANDED = "expanded"  # a folder link resolved into its chats; nothing more to do for this row
+
+    @property
+    def read(self) -> bool:
+        """Whether barabot reads the chat, whoever is in it."""
+        return self in READ
+
+
+# Barabot reads a chat in either of these. Code that does not care who reads it uses these,
+# and only the scraper, the joiner and the bot name one.
+READ = frozenset({ChatStatus.JOINED_SCRAPER, ChatStatus.JOINED_BOT})
+READ_SQL = "('joined_scraper', 'joined_bot')"  # for `status IN {READ_SQL}`
 
 
 @dataclass(frozen=True)

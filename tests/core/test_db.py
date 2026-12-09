@@ -173,11 +173,91 @@ def test_migrate_rebuilds_chats_for_folder_rows(tmp_path: Path):
     conn.execute("INSERT INTO chats (kind, value, status) VALUES ('list', 'Flats_2026', 'expanded')")
     parent_id = conn.execute("SELECT id FROM chats WHERE kind = 'list'").fetchone()["id"]
     conn.execute(
-        "INSERT INTO chats (kind, value, status, parent_id) VALUES ('username', 'child', 'joined', ?)", (parent_id,)
+        "INSERT INTO chats (kind, value, status, parent_id) VALUES ('username', 'child', 'joined_scraper', ?)",
+        (parent_id,),
     )
     links = conn.execute("SELECT subscription_id, chat FROM subscription_chats").fetchall()
     violations = conn.execute("PRAGMA foreign_key_check").fetchall()
     conn.close()
-    assert tuple(row) == (7, "username", "flats", -100, "Flats", "joined", None)
+    assert tuple(row) == (7, "username", "flats", -100, "Flats", "joined_scraper", None)
     assert [tuple(r) for r in links] == [(1, 7)]
     assert violations == []
+
+
+def test_migrate_splits_joined_by_who_reads_the_chat_and_keeps_every_column(tmp_path: Path):
+    """A database as prod has it before the bot read chats: `joined` meant the scraper account."""
+    path = tmp_path / "prod.sqlite"
+    old = connect(path)
+    old.executescript(
+        "CREATE TABLE subscriptions (id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL, author TEXT NOT NULL, "
+        "author_not TEXT, query TEXT NOT NULL, active INTEGER NOT NULL DEFAULT 1, "
+        "created_at TEXT NOT NULL DEFAULT (datetime('now')));"
+        "CREATE TABLE chats ("
+        " id INTEGER PRIMARY KEY,"
+        " kind TEXT NOT NULL CHECK (kind IN ('username', 'invite', 'id', 'list')),"
+        " value TEXT NOT NULL, chat_id INTEGER, title TEXT, username TEXT, photo TEXT, details_at TEXT,"
+        " parent_id INTEGER REFERENCES chats (id),"
+        " status TEXT NOT NULL DEFAULT 'pending'"
+        "  CHECK (status IN ('pending', 'joined', 'requested', 'failed', 'expanded')),"
+        " updated_at TEXT NOT NULL DEFAULT (datetime('now')), UNIQUE (kind, value));"
+        "CREATE TABLE subscription_chats (subscription_id INTEGER NOT NULL REFERENCES subscriptions (id) "
+        "ON DELETE CASCADE, chat INTEGER NOT NULL REFERENCES chats (id), PRIMARY KEY (subscription_id, chat));"
+        "CREATE TABLE invite_asks (subscription_id INTEGER NOT NULL REFERENCES subscriptions (id) ON DELETE CASCADE, "
+        "chat INTEGER NOT NULL REFERENCES chats (id), message_id INTEGER, at TEXT, PRIMARY KEY (subscription_id, chat));"
+        "INSERT INTO subscriptions (id, user_id, author, query) VALUES (1, 5, 'a', 'q');"
+        "INSERT INTO chats (id, kind, value, chat_id, title, username, photo, details_at, status) VALUES "
+        " (7, 'username', 'flats', -100, 'Flats', 'Flats', '77.jpg', '2026-12-01 10:00:00', 'joined'),"
+        " (8, 'id', '-1001641822863', -1001641822863, NULL, NULL, NULL, NULL, 'failed');"
+        "INSERT INTO subscription_chats VALUES (1, 7), (1, 8);"
+        "INSERT INTO invite_asks VALUES (1, 8, 40, '2026-12-06 22:40:00');"
+    )
+    old.close()
+
+    migrate(path)
+    migrate(path)  # idempotent
+
+    conn = connect(path)
+    rows = [
+        tuple(row)
+        for row in conn.execute(
+            "SELECT id, status, title, username, photo, details_at, bot_added_by FROM chats ORDER BY id"
+        )
+    ]
+    links = [tuple(row) for row in conn.execute("SELECT subscription_id, chat FROM subscription_chats ORDER BY chat")]
+    tables = {row["name"] for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+    violations = conn.execute("PRAGMA foreign_key_check").fetchall()
+    conn.close()
+    assert rows == [
+        (7, "joined_scraper", "Flats", "Flats", "77.jpg", "2026-12-01 10:00:00", None),
+        (8, "failed", None, None, None, None, None),
+    ]
+    assert links == [(1, 7), (1, 8)]
+    assert "invite_asks" not in tables and "bot_asks" in tables
+    assert violations == []
+
+
+def test_migrate_keeps_a_chat_the_bot_read_as_the_bots(tmp_path: Path):
+    """A database from a build where `joined` with bot_added_by set meant the bot read the chat."""
+    path = tmp_path / "branch.sqlite"
+    old = connect(path)
+    old.executescript(
+        "CREATE TABLE chats ("
+        " id INTEGER PRIMARY KEY,"
+        " kind TEXT NOT NULL CHECK (kind IN ('username', 'invite', 'id', 'list')),"
+        " value TEXT NOT NULL, chat_id INTEGER, title TEXT, username TEXT, photo TEXT, details_at TEXT,"
+        " parent_id INTEGER REFERENCES chats (id), bot_added_by INTEGER,"
+        " status TEXT NOT NULL DEFAULT 'pending'"
+        "  CHECK (status IN ('pending', 'joined', 'requested', 'failed', 'expanded')),"
+        " updated_at TEXT NOT NULL DEFAULT (datetime('now')), UNIQUE (kind, value));"
+        "INSERT INTO chats (id, kind, value, chat_id, bot_added_by, status) VALUES "
+        " (1, 'id', '-1000000000999', -1000000000999, 42, 'joined'),"
+        " (2, 'username', 'flats', -100, NULL, 'joined');"
+    )
+    old.close()
+
+    migrate(path)
+
+    conn = connect(path)
+    rows = [tuple(row) for row in conn.execute("SELECT id, status, bot_added_by FROM chats ORDER BY id")]
+    conn.close()
+    assert rows == [(1, "joined_bot", 42), (2, "joined_scraper", None)]

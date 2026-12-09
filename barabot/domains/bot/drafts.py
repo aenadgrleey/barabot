@@ -37,7 +37,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
-from barabot.core.chats import ChatRef, ChatStatus, parse_chat, ref_from_row, ref_to_row
+from barabot.core.chats import READ_SQL, ChatRef, ChatStatus, parse_chat, ref_from_row, ref_to_row
 from barabot.core.db import connect, transaction
 
 Stage = Literal["describe", "proposed", "chats"]
@@ -204,15 +204,15 @@ def delete(db_path: Path, user_id: int) -> None:
 
 
 def read_chat_ids(db_path: Path, chat_ids: Sequence[int]) -> set[int]:
-    """Which of these Telegram chats the scraper has joined, for anyone's subscription."""
+    """Which of these Telegram chats barabot reads, through the scraper or the bot, for anyone's subscription."""
     if not chat_ids:
         return set()
     conn = connect(db_path)
     try:
         marks = ",".join("?" * len(chat_ids))
         rows = conn.execute(
-            f"SELECT DISTINCT chat_id FROM chats WHERE status = ? AND chat_id IN ({marks})",
-            (ChatStatus.JOINED.value, *chat_ids),
+            f"SELECT DISTINCT chat_id FROM chats WHERE status IN {READ_SQL} AND chat_id IN ({marks})",
+            chat_ids,
         ).fetchall()
     finally:
         conn.close()

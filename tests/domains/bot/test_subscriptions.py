@@ -239,7 +239,7 @@ def _read_folder(db, slug, *children, title="Folder"):
     conn.execute("UPDATE chats SET status = 'expanded', title = ? WHERE id = ?", (title, folder))
     for child in children:
         conn.execute(
-            "INSERT OR IGNORE INTO chats (kind, value, parent_id, status) VALUES ('username', ?, ?, 'joined')",
+            "INSERT OR IGNORE INTO chats (kind, value, parent_id, status) VALUES ('username', ?, ?, 'joined_scraper')",
             (child, folder),
         )
         conn.execute(

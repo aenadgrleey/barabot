@@ -21,6 +21,9 @@ class AuthorizationError(RuntimeError):
 class BotIdentity:
     id: int
     username: str
+    # BotFather's /setjoingroups and /setprivacy: whether the bot can be added to groups and reads all they say.
+    can_join_groups: bool = False
+    can_read_all_group_messages: bool = False
 
 
 Verifier = Callable[[str], BotIdentity]
@@ -52,7 +55,12 @@ def verify_token(
             raise ValueError("invalid bot id")
         if not isinstance(username, str) or not username:
             raise ValueError("invalid bot username")
-        return BotIdentity(id=bot_id, username=username)
+        return BotIdentity(
+            id=bot_id,
+            username=username,
+            can_join_groups=result.get("can_join_groups") is True,
+            can_read_all_group_messages=result.get("can_read_all_group_messages") is True,
+        )
     except Exception:
         raise AuthorizationError("Telegram bot token verification failed") from None
 

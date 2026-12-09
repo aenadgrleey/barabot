@@ -12,7 +12,6 @@ _ENV_VARS = (
     "BARABOT_ENV",
     "API_ID",
     "API_HASH",
-    "WATCH_CHATS",
     "LOG_LEVEL",
     "TYPESAFE_API_KEY",
     "DECIDER",

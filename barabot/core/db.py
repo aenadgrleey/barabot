@@ -63,8 +63,12 @@ CREATE TABLE IF NOT EXISTS chats (
     details_at TEXT,
     -- the folder row a chat was extracted from; NULL for an ordinary chat
     parent_id  INTEGER REFERENCES chats (id),
+    -- the user who added the bot to this chat while its status is joined_bot,
+    -- see barabot/domains/bot/groups.py; NULL otherwise
+    bot_added_by INTEGER,
+    -- see ChatStatus in barabot/core/chats.py
     status     TEXT    NOT NULL DEFAULT 'pending'
-               CHECK (status IN ('pending', 'joined', 'requested', 'failed', 'expanded')),
+               CHECK (status IN ('pending', 'joined_scraper', 'joined_bot', 'requested', 'failed', 'expanded')),
     updated_at TEXT    NOT NULL DEFAULT (datetime('now')),
     UNIQUE (kind, value)
 );
@@ -205,11 +209,12 @@ CREATE TABLE IF NOT EXISTS bot_unreachable (
     since   TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
--- The bot's requests for an invite link, see barabot/domains/bot/invites.py:
--- one per subscription and chat named by ID that the joiner could not enter,
--- so nobody is asked twice.
---   message_id  the bot's message; NULL when the owner could not be reached
-CREATE TABLE IF NOT EXISTS invite_asks (
+-- The bot's requests to add it to a chat it cannot read, see
+-- barabot/domains/bot/groups.py: a row per subscription and chat named by ID
+-- that the joiner could not enter, so nobody is asked twice.
+--   message_id  the bot's message, one for all of the owner's subscriptions
+--               with that chat; NULL when the owner could not be reached
+CREATE TABLE IF NOT EXISTS bot_asks (
     subscription_id INTEGER NOT NULL REFERENCES subscriptions (id) ON DELETE CASCADE,
     chat            INTEGER NOT NULL REFERENCES chats (id),
     message_id      INTEGER,
@@ -408,7 +413,7 @@ _ADDED_COLUMNS = {
         "decider": "TEXT NOT NULL DEFAULT ''",
     },
     "subscriptions": {"revision": "INTEGER NOT NULL DEFAULT 1"},
-    "chats": {"username": "TEXT", "photo": "TEXT", "details_at": "TEXT"},
+    "chats": {"username": "TEXT", "photo": "TEXT", "details_at": "TEXT", "bot_added_by": "INTEGER"},
     "jev_usage": {"source": "TEXT NOT NULL DEFAULT 'jev'"},
     "drafts": {"subscription_id": "INTEGER", "session": "TEXT NOT NULL DEFAULT ''"},
 }
@@ -446,6 +451,8 @@ def migrate(path: Path) -> None:
         existing = {row["name"] for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
         conn.executescript(SCHEMA)
         _rebuild_chats(conn)
+        # Requests for an invite link, replaced by requests to add the bot (bot_asks).
+        conn.execute("DROP TABLE IF EXISTS invite_asks")
         for table, columns in _ADDED_COLUMNS.items():
             present = {row["name"] for row in conn.execute(f"PRAGMA table_info({table})")}
             for column, decl in columns.items():
@@ -478,26 +485,34 @@ def _seed_users(conn: sqlite3.Connection) -> None:
 
 
 def _rebuild_chats(conn: sqlite3.Connection) -> None:
-    """Rebuild `chats` when its CHECK constraints predate folder rows.
+    """Rebuild `chats` when its CHECK constraints predate the current statuses.
 
     Fresh databases already have the new table from SCHEMA. An old one is
     copied into a table with the new definition so the rows, and the
-    subscription_chats links to them, survive.
+    subscription_chats and bot_asks links to them, survive. Every column the
+    old table has is copied. A `joined` chat of the time before the bot read
+    chats was the scraper's, unless bot_added_by says the bot read it.
     """
     row = conn.execute("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'chats'").fetchone()
     sql = row["sql"] if row else None
-    if sql is None or ("'list'" in sql and "expanded" in sql):
+    if sql is None or "'joined_bot'" in sql:
         return
-    columns = {column["name"] for column in conn.execute("PRAGMA table_info(chats)")}
-    parent_id = "parent_id" if "parent_id" in columns else "NULL"
-    # DROP TABLE chats would trip the foreign key from subscription_chats.
+    old = [column["name"] for column in conn.execute("PRAGMA table_info(chats)")]
+    copied = [name for name in old if name != "status"]
+    joined = (
+        "CASE WHEN bot_added_by IS NOT NULL THEN 'joined_bot' ELSE 'joined_scraper' END"
+        if "bot_added_by" in old
+        else "'joined_scraper'"
+    )
+    status = f"CASE WHEN status = 'joined' THEN {joined} ELSE status END"
+    # DROP TABLE chats would trip the foreign keys from subscription_chats and bot_asks.
     conn.execute("PRAGMA foreign_keys = OFF")
     try:
         with transaction(conn):
             conn.execute(_CHATS.replace("CREATE TABLE IF NOT EXISTS chats", "CREATE TABLE chats_new", 1))
             conn.execute(
-                "INSERT INTO chats_new (id, kind, value, chat_id, title, parent_id, status, updated_at) "
-                f"SELECT id, kind, value, chat_id, title, {parent_id}, status, updated_at FROM chats"
+                f"INSERT INTO chats_new ({', '.join([*copied, 'status'])}) "
+                f"SELECT {', '.join([*copied, status])} FROM chats"
             )
             conn.execute("DROP TABLE chats")
             conn.execute("ALTER TABLE chats_new RENAME TO chats")

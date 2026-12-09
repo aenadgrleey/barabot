@@ -115,7 +115,7 @@
   .row.chat .row-title { font-weight: 400; display: block; white-space: nowrap; text-overflow: ellipsis; }
   .row-subtitle { margin-top: 2px; font-size: 14px; line-height: 1.3; color: var(--subtitle);
                   white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .row-subtitle .joined { color: var(--accent); }
+  .row-subtitle .joined_scraper, .row-subtitle .joined_bot { color: var(--accent); }
   .row-subtitle .failed { color: var(--danger); }
 
   /* Header of a subscription: what it looks for, above the chats it reads. */
@@ -214,7 +214,8 @@ const STRINGS = {
   en: {
     status: {
       pending: "joining soon",
-      joined: "watching",
+      joined_scraper: "watching",
+      joined_bot: "watching through the bot",
       requested: "waiting for admin approval",
       failed: "cannot join",
       expanded: "folder",
@@ -252,7 +253,8 @@ const STRINGS = {
   ru: {
     status: {
       pending: "скоро вступление",
-      joined: "отслеживается",
+      joined_scraper: "отслеживается",
+      joined_bot: "отслеживается через бота",
       requested: "ждёт одобрения админа",
       failed: "не удаётся вступить",
       expanded: "папка",
