@@ -31,6 +31,12 @@ joined like any other chat, each becomes a `chats` row whose `parent_id`
 is the folder row, and the folder row becomes `expanded`. Later edits to
 the folder are not followed.
 
+Before it joins a group by @username, the joiner asks Telegram what the chat looks like and
+`route` decides who should come in, see route.py. A group whose joins need an admin's approval
+is left for the bot: the row fails with needs_bot set, the chat's ID is stored, and the bot
+asks the owner to add it, see barabot/domains/bot/groups.py. The joiner never tries such a
+row again.
+
 Telegram limits joins, so there is a pause between them, randomised so that
 it does not look like a timer, and a FloodWait ends the round and waits as
 long as Telegram asks. Any other answer nobody expected is about one chat:
@@ -51,6 +57,7 @@ from telethon import TelegramClient, errors, functions, types, utils
 
 from barabot.core.chats import ChatId, ChatList, ChatRef, ChatStatus, Invite, Username, ref_from_row
 from barabot.core.db import connect, transaction
+from barabot.domains.scraper.route import Route, probe, route
 
 log = logging.getLogger(__name__)
 
@@ -96,6 +103,7 @@ class Outcome:
     chat_id: int | None = None
     title: str | None = None
     reason: str | None = None  # why it failed, for the log
+    needs_bot: bool = False  # the bot should be added to this chat instead, see route.py
 
 
 @dataclass(frozen=True)
@@ -114,6 +122,10 @@ class Child:
     kind: str
     value: str
     outcome: Outcome
+
+
+def _for_bot(entity: Any, reason: str) -> Outcome:
+    return Outcome(ChatStatus.FAILED, utils.get_peer_id(entity), getattr(entity, "title", None), reason, True)
 
 
 def _joined(entity: Any) -> Outcome:
@@ -164,6 +176,28 @@ def _not_ours(exc: errors.ForbiddenError) -> str | None:
     return _NOT_OURS.get(exc.message or "")
 
 
+async def is_member(client: Any, chat: Any) -> bool:
+    """Whether the scraper account is in the chat now. A chat the client has never seen raises ValueError."""
+    try:
+        channel = utils.get_input_channel(await client.get_input_entity(chat))
+        result = await client(functions.channels.GetParticipantRequest(channel, types.InputPeerSelf()))  # pyright: ignore[reportArgumentType]  # get_input_channel raises TypeError rather than return None
+    except (
+        TypeError,
+        errors.UserNotParticipantError,
+        errors.ChannelPrivateError,
+        errors.ChannelInvalidError,
+        errors.UserBannedInChannelError,
+    ):
+        return False
+    return not isinstance(result.participant, (types.ChannelParticipantBanned, types.ChannelParticipantLeft))
+
+
+async def _bot_instead(client: Any, entity: Any) -> bool:
+    """Whether the bot, not the scraper, should come into this chat, as route.py decides."""
+    found = probe(entity)
+    return found is not None and route(found) is Route.BOT and not await is_member(client, entity)
+
+
 async def join(client: Any, ref: ChatRef) -> Outcome:
     """Join one chat on the scraper's client. FloodWaitError and unknown errors propagate."""
     try:
@@ -186,6 +220,8 @@ async def join(client: Any, ref: ChatRef) -> Outcome:
                     return Outcome(ChatStatus.FAILED, reason=f"no chat @{name}")
                 if not isinstance(entity, types.Channel):
                     return Outcome(ChatStatus.FAILED, reason=f"@{name} is not a group or channel")
+                if await _bot_instead(client, entity):
+                    return _for_bot(entity, "joining needs an admin's approval; the bot is asked to come in instead")
                 try:
                     await client(functions.channels.JoinChannelRequest(entity))  # pyright: ignore[reportArgumentType]  # Telethon converts the entity
                 except errors.UserAlreadyParticipantError:
@@ -295,6 +331,8 @@ class ChatJoiner:
             log.info("Joined %s (%s) as chat %s", chat.ref, outcome.title or "?", outcome.chat_id)
         elif outcome.status is ChatStatus.REQUESTED:
             log.info("Asked to join %s; waiting for an admin", chat.ref)
+        elif outcome.needs_bot:
+            log.info("Not joining %s: %s", chat.ref, outcome.reason)
         else:
             log.warning("Cannot join %s: %s", chat.ref, outcome.reason)
 
@@ -369,6 +407,8 @@ class ChatJoiner:
 
     async def _join_channel(self, channel: types.Channel) -> Outcome:
         """Join one channel extracted from a folder. FloodWait and unknown errors propagate."""
+        if await _bot_instead(self._client, channel):
+            return _for_bot(channel, "joining needs an admin's approval; the bot is asked to come in instead")
         try:
             await self._client(functions.channels.JoinChannelRequest(channel))  # pyright: ignore[reportArgumentType]  # Telethon converts the entity
         except errors.UserAlreadyParticipantError:
@@ -391,6 +431,7 @@ class ChatJoiner:
                 "SELECT c.id, c.kind, c.value, c.status FROM chats c "
                 "WHERE EXISTS (SELECT 1 FROM subscription_chats sc JOIN subscriptions s ON s.id = sc.subscription_id "
                 "              WHERE sc.chat = c.id AND s.active = 1) "
+                "AND c.needs_bot = 0 "
                 "AND (c.status = 'pending' "
                 "     OR (c.status = 'requested' AND c.updated_at <= datetime('now', ?)) "
                 "     OR (c.status = 'failed' AND c.updated_at <= datetime('now', ?))) "
@@ -444,8 +485,15 @@ class ChatJoiner:
             with transaction(conn):
                 conn.execute(
                     "UPDATE chats SET status = ?, chat_id = COALESCE(?, chat_id), title = COALESCE(?, title), "
-                    "updated_at = datetime('now') WHERE id = ? AND status = ?",
-                    (outcome.status.value, outcome.chat_id, outcome.title, row_id, was.value),
+                    "needs_bot = needs_bot OR ?, updated_at = datetime('now') WHERE id = ? AND status = ?",
+                    (
+                        outcome.status.value,
+                        outcome.chat_id,
+                        outcome.title,
+                        outcome.needs_bot,
+                        row_id,
+                        was.value,
+                    ),
                 )
         finally:
             conn.close()
@@ -476,12 +524,14 @@ class ChatJoiner:
                     )
                     conn.execute(
                         "UPDATE chats SET title = ?, parent_id = COALESCE(parent_id, ?), chat_id = ?, status = ?, "
+                        "needs_bot = needs_bot OR ?, "
                         "updated_at = datetime('now') WHERE kind = ? AND value = ? AND status != 'joined_bot'",
                         (
                             child.outcome.title,
                             parent_id,
                             child.outcome.chat_id,
                             child.outcome.status.value,
+                            child.outcome.needs_bot,
                             child.kind,
                             child.value,
                         ),

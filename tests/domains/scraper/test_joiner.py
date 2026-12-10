@@ -1,6 +1,7 @@
 import asyncio
 import logging
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from telethon import errors, functions, types, utils
@@ -56,6 +57,9 @@ class FakeClient:
             raise ValueError(f'No user has "{target}" as username')
         return self.usernames[target]
 
+    async def get_input_entity(self, target):
+        return target if isinstance(target, types.Channel) else await self.get_entity(target)
+
     async def download_profile_photo(self, entity, file, download_big=True):
         assert not download_big
         self.downloads.append(entity.photo.photo_id)
@@ -66,6 +70,10 @@ class FakeClient:
         self.requests.append(request)
         if self.flood:
             raise errors.FloodWaitError(request, capture=42)
+        if isinstance(request, functions.channels.GetParticipantRequest):
+            if request.channel.channel_id not in self.member:
+                raise errors.UserNotParticipantError(request)
+            return SimpleNamespace(participant=types.ChannelParticipant(user_id=1, date=None))
         if isinstance(request, functions.chatlists.CheckChatlistInviteRequest):
             result = self.folders.get(request.slug)
             if result is None:
@@ -481,3 +489,65 @@ def test_adding_a_folder_later_links_the_chats_already_watched(db):
         ("@flats", "joined_scraper", "https://t.me/addlist/Flats_2026"),
         ("https://t.me/addlist/Flats_2026", "expanded", None),
     ]
+
+
+# --- who joins: the scraper, or the bot (route.py) ---------------------------
+
+
+def row(db, value):
+    conn = connect(db)
+    try:
+        return dict(conn.execute("SELECT * FROM chats WHERE value = ?", (value,)).fetchone())
+    finally:
+        conn.close()
+
+
+def test_a_group_that_needs_approval_is_left_to_the_bot_and_never_tried_again(db):
+    subscriptions.save(db, user_id=USER, author="a", query="q", chats=["@flats"])
+    client = FakeClient()
+    client.usernames["flats"] = channel(111, "Flats", megagroup=True, join_request=True)
+    tried, joined = run(db, client)
+
+    assert (tried, joined) == (1, [])
+    assert not [r for r in client.requests if isinstance(r, functions.channels.JoinChannelRequest)]
+    flats = row(db, "flats")
+    assert (flats["status"], flats["chat_id"], flats["title"], flats["needs_bot"]) == (
+        "failed",
+        -1000000000111,
+        "Flats",
+        1,
+    )
+    conn = connect(db)
+    conn.execute("UPDATE chats SET updated_at = datetime('now', '-3 days')")
+    conn.close()
+    assert run(db, client)[0] == 0  # not even a day later
+
+
+def test_a_channel_that_needs_approval_still_asks_the_scraper_to_join(db):
+    subscriptions.save(db, user_id=USER, author="a", query="q", chats=["@flats"])
+    client = FakeClient()
+    client.usernames["flats"] = channel(111, "Flats", broadcast=True, join_request=True)
+    client.approval_needed = {111}
+    run(db, client)
+    assert (row(db, "flats")["status"], row(db, "flats")["needs_bot"]) == ("requested", 0)
+
+
+def test_a_group_that_needs_approval_is_joined_when_the_scraper_is_in_already(db):
+    subscriptions.save(db, user_id=USER, author="a", query="q", chats=["@flats"])
+    client = FakeClient()
+    client.usernames["flats"] = channel(111, "Flats", megagroup=True, join_request=True)
+    client.member = {111}
+    _, joined = run(db, client)
+    assert joined == [-1000000000111]
+    assert row(db, "flats")["needs_bot"] == 0
+
+
+def test_a_folder_child_that_needs_approval_is_left_to_the_bot(db):
+    subscriptions.save(db, user_id=USER, author="a", query="q", chats=["https://t.me/addlist/xyz"])
+    client = FakeClient()
+    client.folders["xyz"] = folder(
+        "Flats", channel(111, "Open", megagroup=True), channel(112, "Gated", megagroup=True, join_request=True)
+    )
+    run(db, client)
+    assert (row(db, "-1000000000111")["status"], row(db, "-1000000000111")["needs_bot"]) == ("joined_scraper", 0)
+    assert (row(db, "-1000000000112")["status"], row(db, "-1000000000112")["needs_bot"]) == ("failed", 1)

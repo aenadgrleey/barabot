@@ -66,6 +66,9 @@ CREATE TABLE IF NOT EXISTS chats (
     -- the user who added the bot to this chat while its status is joined_bot,
     -- see barabot/domains/bot/groups.py; NULL otherwise
     bot_added_by INTEGER,
+    -- 1 when the scraper account should not read this chat and the bot should be added instead,
+    -- see barabot/domains/scraper/route.py; the joiner never tries such a chat again
+    needs_bot  INTEGER NOT NULL DEFAULT 0,
     -- see ChatStatus in barabot/core/chats.py
     status     TEXT    NOT NULL DEFAULT 'pending'
                CHECK (status IN ('pending', 'joined_scraper', 'joined_bot', 'requested', 'failed', 'expanded')),
@@ -413,7 +416,13 @@ _ADDED_COLUMNS = {
         "decider": "TEXT NOT NULL DEFAULT ''",
     },
     "subscriptions": {"revision": "INTEGER NOT NULL DEFAULT 1"},
-    "chats": {"username": "TEXT", "photo": "TEXT", "details_at": "TEXT", "bot_added_by": "INTEGER"},
+    "chats": {
+        "username": "TEXT",
+        "photo": "TEXT",
+        "details_at": "TEXT",
+        "bot_added_by": "INTEGER",
+        "needs_bot": "INTEGER NOT NULL DEFAULT 0",
+    },
     "jev_usage": {"source": "TEXT NOT NULL DEFAULT 'jev'"},
     "drafts": {"subscription_id": "INTEGER", "session": "TEXT NOT NULL DEFAULT ''"},
 }
