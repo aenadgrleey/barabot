@@ -38,7 +38,7 @@ class Texts:
     confirm_hint: str
     confirmed: str
     chats_ask: str
-    chats_recent: str  # the chats message while no chat is picked and earlier subscriptions have some
+    chats_recent: str  # the chats message while no chat is picked but some are listed to tap
     chats_empty: str  # the same without any
     chats_label: str
     chats_more: str
@@ -50,6 +50,10 @@ class Texts:
     pick_channel: str  # button
     pick_private_channel: str  # {title}
     pick_basic_group: str  # {title}
+    cancel_ask: str  # before Cancel drops a draft with chats picked
+    edit_cancel_ask: str  # {id}; the same while changing a subscription
+    cancel_yes: str
+    cancel_no: str
     # groups.py, not in answer to anything; {bot} is @username, {link} the t.me/c link, {title} the chat's
     bot_request: str  # {link}, {subs}, {bot}; one chat
     bot_request_many: str  # {chats}, {bot}; a block per chat: its link, then its subscriptions
@@ -154,10 +158,10 @@ EN = Texts(
     chats_ask=(
         "Which chats should I watch? Send @usernames, t.me links or folder links, several in one message if you like."
     ),
-    chats_recent="Tap a chat from your earlier subscriptions.",
+    chats_recent="Tap a chat to pick it.",
     chats_empty="No chats picked yet.",
     chats_label="Chats: ",
-    chats_more="Tap a chat to take it out, send more chats, or press Save.",
+    chats_more="Tap a chat to uncheck it or check it again, or send more chats. Save is under the message box.",
     not_found="I found no chats in that. Send @usernames or t.me links.",
     unreadable="I couldn't read {chats}.",
     bot_needed=("I don't read a private chat like this one yet. Once you save, I'll send a button that adds me there."),
@@ -171,6 +175,10 @@ EN = Texts(
         '"{title}" is a basic group, and I can\'t read those. '
         "Turn it into a supergroup in the group's settings, then pick it again."
     ),
+    cancel_ask="Cancel? This subscription and its chats won't be saved.",
+    edit_cancel_ask="Cancel? Subscription #{id} stays as it was, and these changes are lost.",
+    cancel_yes="Yes, cancel",
+    cancel_no="No, go on",
     bot_request=(
         "I can't get into {link} on my own, so I can't read it.\n\n"
         "Subscriptions with this chat:\n{subs}\n\n"
@@ -284,10 +292,10 @@ RU = Texts(
         "За какими чатами следить? Пришлите @username, ссылки t.me или ссылки на папки, "
         "можно несколько в одном сообщении."
     ),
-    chats_recent="Нажмите на чат из прошлых подписок.",
+    chats_recent="Нажмите на чат, чтобы выбрать его.",
     chats_empty="Чаты пока не выбраны.",
     chats_label="Чаты: ",
-    chats_more="Нажмите на чат, чтобы убрать его, пришлите ещё чаты или нажмите «Сохранить».",
+    chats_more="Нажмите на чат, чтобы снять или вернуть галочку, или пришлите ещё чаты. «Сохранить» под полем ввода.",
     not_found="Чатов здесь не нашлось. Пришлите @username или ссылки t.me.",
     unreadable="Не удалось разобрать: {chats}.",
     bot_needed=("Такой закрытый чат я пока не читаю. После сохранения я пришлю кнопку, чтобы добавить меня туда."),
@@ -302,6 +310,10 @@ RU = Texts(
         "«{title}» — обычная группа, такие я читать не могу. "
         "Превратите её в супергруппу в настройках группы и выберите снова."
     ),
+    cancel_ask="Отменить? Подписка и выбранные чаты не сохранятся.",
+    edit_cancel_ask="Отменить? Подписка №{id} останется как была, изменения пропадут.",
+    cancel_yes="Да, отменить",
+    cancel_no="Нет, продолжить",
     bot_request=(
         "Сам я в {link} попасть не могу, поэтому читать этот чат не могу.\n\n"
         "Подписки с этим чатом:\n{subs}\n\n"

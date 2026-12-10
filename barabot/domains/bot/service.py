@@ -46,11 +46,14 @@ from telethon.tl.types import (
     BotCommandScopePeer,
     BotMenuButton,
     ButtonTypeDefault,
+    InlineButtonTypeCallback,
+    InlineButtonTypeUrl,
     InlineButtonTypeWebView,
     InputButtonTypeRequestPeer,
     InputUserEmpty,
     KeyboardButton,
     KeyboardButtonRow,
+    KeyboardButtonStyle,
     KeyboardInlineButton,
     KeyboardInlineButtonRow,
     MessageActionRequestedPeerSentMe,
@@ -80,6 +83,8 @@ from barabot.domains.bot.addsub import (
     Keyboard,
     Link,
     Picked,
+    PickerLabels,
+    Style,
     WebApp,
 )
 from barabot.domains.bot.client import TelethonSender
@@ -123,20 +128,30 @@ def markup(keyboard: Keyboard | None) -> ReplyInlineMarkup | None:
     return ReplyInlineMarkup([KeyboardInlineButtonRow([_button(button) for button in row]) for row in keyboard])
 
 
-def _button(button: Callback | WebApp | Link):
+def style(colour: Style | None) -> KeyboardButtonStyle | None:
+    if colour is None:
+        return None
+    return KeyboardButtonStyle(
+        bg_primary=colour == "primary" or None,
+        bg_success=colour == "success" or None,
+        bg_danger=colour == "danger" or None,
+    )
+
+
+def _button(button: Callback | WebApp | Link) -> KeyboardInlineButton:
     if isinstance(button, Callback):
-        return Button.inline(button.text, button.data.encode())
+        return KeyboardInlineButton(button.text, InlineButtonTypeCallback(button.data.encode()), style(button.style))
     if isinstance(button, Link):
-        return Button.url(button.text, button.url)
+        return KeyboardInlineButton(button.text, InlineButtonTypeUrl(button.url), style(button.style))
     return KeyboardInlineButton(button.text, InlineButtonTypeWebView(button.url))
 
 
 MAX_PICKS = 10  # chats one tap of a picker button can bring
 
 
-def picker(group_label: str, channel_label: str, cancel_label: str) -> ReplyKeyboardMarkup:
+def picker(labels: PickerLabels) -> ReplyKeyboardMarkup:
     """Two keyboard buttons that open Telegram's chat picker, which lists the user's own groups or channels,
-    and a Cancel button, which sends its label as a message."""
+    then a green Save and a Cancel, which send their labels as messages."""
 
     def button(label: str, button_id: int, peer_type) -> KeyboardButton:
         return KeyboardButton(
@@ -148,11 +163,16 @@ def picker(group_label: str, channel_label: str, cancel_label: str) -> ReplyKeyb
         [
             KeyboardButtonRow(
                 [
-                    button(group_label, PICK_GROUP, RequestPeerTypeChat()),
-                    button(channel_label, PICK_CHANNEL, RequestPeerTypeBroadcast()),
+                    button(labels.group, PICK_GROUP, RequestPeerTypeChat()),
+                    button(labels.channel, PICK_CHANNEL, RequestPeerTypeBroadcast()),
                 ]
             ),
-            KeyboardButtonRow([KeyboardButton(cancel_label, ButtonTypeDefault())]),
+            KeyboardButtonRow(
+                [
+                    KeyboardButton(labels.save, ButtonTypeDefault(), style("success")),
+                    KeyboardButton(labels.cancel, ButtonTypeDefault()),
+                ]
+            ),
         ],
         resize=True,
         persistent=True,
@@ -205,9 +225,7 @@ class TelethonScreen:
             user_id, message_id, text, parse_mode=None, link_preview=False, buttons=markup(keyboard)
         )
 
-    async def show_picker(
-        self, user_id: int, text: str, group_label: str, channel_label: str, cancel_label: str
-    ) -> None:
+    async def show_picker(self, user_id: int, text: str, labels: PickerLabels) -> None:
         """Telegram puts one markup on a message, and a message with a reply keyboard cannot be edited to carry
         inline buttons (MESSAGE_ID_INVALID), so the reply keyboard has a message of its own."""
         await self._client.send_message(
@@ -215,7 +233,7 @@ class TelethonScreen:
             text,
             parse_mode=None,
             link_preview=False,
-            buttons=picker(group_label, channel_label, cancel_label),
+            buttons=picker(labels),
         )
 
     async def hide_picker(self, user_id: int) -> None:

@@ -15,12 +15,15 @@ from barabot.core.db import connect, migrate
 from barabot.domains.bot import drafts, language, reach, subscriptions
 from barabot.domains.bot.addsub import (
     CANCEL,
+    CANCEL_NO,
+    CANCEL_YES,
     CHAT,
     CONFIRM,
     SAVE,
     AddSubFlow,
     Callback,
     Picked,
+    PickerLabels,
     WebApp,
     chat_key,
     extract_chats,
@@ -316,7 +319,7 @@ class FakeScreen:
         self.messages: dict[int, tuple[str, list]] = {}
         self.sent: list[int] = []
         self.deleted: list[int] = []
-        self.picker: tuple[str, str, str, str] | None = None  # prompt and button labels while the picker shows
+        self.picker: tuple[str, PickerLabels] | None = None  # prompt and button labels while the picker shows
 
     async def send(self, user_id, text, keyboard=None):
         message_id = len(self.sent) + 1
@@ -335,8 +338,8 @@ class FakeScreen:
         del self.messages[message_id]
         self.deleted.append(message_id)
 
-    async def show_picker(self, user_id, text, group_label, channel_label, cancel_label):
-        self.picker = (text, group_label, channel_label, cancel_label)
+    async def show_picker(self, user_id, text, labels):
+        self.picker = (text, labels)
 
     async def hide_picker(self, user_id):
         self.picker = None
@@ -380,6 +383,19 @@ def tap(flow, screen, data, message_id=None):
     return run(flow.on_button(USER, message_id or screen.sent[-1], data))
 
 
+def save(flow):
+    """Save on the reply keyboard sends its label."""
+    assert run(flow.on_text(USER, EN.save))
+
+
+def cancel_chats(flow, screen, label=EN.cancel):
+    """Cancel on the reply keyboard asks first; Yes drops the draft."""
+    assert run(flow.on_text(USER, label))
+    yes = screen.last()[1][0][0]
+    assert yes.data.startswith(CANCEL_YES) and yes.style == "danger"
+    assert tap(flow, screen, yes.data) is None
+
+
 def test_the_whole_flow_saves_a_subscription(db):
     flow, screen, drafter = make_flow(db, Question("Rent or rent out?"), FLAT)
     run(flow.start(USER))
@@ -398,14 +414,14 @@ def test_the_whole_flow_saves_a_subscription(db):
     before = len(screen.sent)
     assert tap(flow, screen, CONFIRM) is None
     assert "Which chats" in screen.picker[0]  # pyright: ignore[reportOptionalSubscript]
-    assert screen.picker[3] == EN.cancel  # pyright: ignore[reportOptionalSubscript]
+    assert screen.picker[1] == PickerLabels(EN.pick_group, EN.pick_channel, EN.save, EN.cancel)  # pyright: ignore[reportOptionalSubscript]
     assert len(screen.sent) == before  # nothing to suggest, so no message of buttons yet
     run(flow.on_text(USER, "@flats_prague and https://t.me/+Inv1te, also @no"))
     text, keyboard = screen.last()
     assert text.startswith("I couldn't read @no.")
     assert "Chats: @flats_prague, https://t.me/+Inv1te" in text
-    assert keyboard[-1] == [Callback(EN.save, SAVE)]  # Cancel is on the reply keyboard
-    assert tap(flow, screen, SAVE) is None
+    assert all(b.data != SAVE for row in keyboard for b in row)  # Save and Cancel are on the reply keyboard
+    save(flow)
     [row] = subscriptions.list_all(db, user_id=USER)
     assert (row.author, row.author_not, row.query) == (FLAT.author, FLAT.author_not, FLAT.query)
     assert [str(chat.ref) for chat in row.chats] == ["@flats_prague", "https://t.me/+Inv1te"]
@@ -432,7 +448,7 @@ def test_every_drafter_turn_is_kept_and_linked_to_the_saved_subscription(db):
     run(flow.on_text(USER, "same, but cheaper"))
     tap(flow, screen, CONFIRM)
     run(flow.on_text(USER, "@flats_prague"))
-    tap(flow, screen, SAVE)
+    save(flow)
     [sub] = subscriptions.list_all(db, user_id=USER)
 
     turns = turns_of(db)
@@ -510,7 +526,7 @@ def test_recent_chats_are_buttons_that_toggle(db):
     run(flow.start(USER, "flat"))
     tap(flow, screen, CONFIRM)
     text, keyboard = screen.last()
-    assert "earlier subscriptions" in text
+    assert EN.chats_recent in text
     labels = [row[0].text for row in keyboard]  # nothing picked, so no Save row
     assert labels == ["@flats_prague", "@bazar_cz"]
     flats = keyboard[0][0]
@@ -522,7 +538,7 @@ def test_recent_chats_are_buttons_that_toggle(db):
     tap(flow, screen, flats.data)
     assert screen.last()[1][0][0].text == "@flats_prague"
     tap(flow, screen, flats.data)
-    tap(flow, screen, SAVE)
+    save(flow)
     rows = subscriptions.list_all(db, user_id=USER)
     assert [str(chat.ref) for chat in rows[-1].chats] == ["@flats_prague"]
 
@@ -548,17 +564,17 @@ def test_cancel_and_a_new_addsub_drop_the_draft(db):
     assert not run(flow.on_text(USER, "flat"))
 
 
-def test_a_typed_chat_is_a_button_that_takes_it_out(db):
+def test_a_typed_chat_is_a_button_that_unchecks_it(db):
     flow, screen, _ = make_flow(db, FLAT)
     run(flow.start(USER, "flat"))
     tap(flow, screen, CONFIRM)
     run(flow.on_text(USER, "@flats_prague @bazar_cz"))
     _, keyboard = screen.last()
-    assert [row[0].text for row in keyboard[:-1]] == ["✓ @flats_prague", "✓ @bazar_cz"]
+    assert [row[0].text for row in keyboard] == ["✓ @flats_prague", "✓ @bazar_cz"]
     assert tap(flow, screen, keyboard[0][0].data) is None
     text, keyboard = screen.last()
     assert "Chats: @bazar_cz" in text
-    assert [row[0].text for row in keyboard[:-1]] == ["✓ @bazar_cz"]
+    assert [row[0].text for row in keyboard] == ["@flats_prague", "✓ @bazar_cz"]
     assert drafts.get(db, USER).chats == ("@bazar_cz",)  # pyright: ignore[reportOptionalMemberAccess]
 
 
@@ -626,9 +642,9 @@ def test_editsub_makes_the_subscription_the_draft_and_saves_into_it(db):
     tap(flow, screen, CONFIRM)
     text, keyboard = screen.last()
     assert "Chats: @bikes, @bazar_cz, Prague folder" in text
-    assert [row[0].text for row in keyboard[:-1]] == ["✓ @bikes", "✓ @bazar_cz", "✓ Prague folder"]
+    assert [row[0].text for row in keyboard] == ["✓ @bikes", "✓ @bazar_cz", "✓ Prague folder"]
     tap(flow, screen, keyboard[1][0].data)
-    tap(flow, screen, SAVE)
+    save(flow)
 
     [row] = subscriptions.list_all(db, user_id=USER)
     assert (row.id, row.query, row.author_not, row.revision) == (sub, cheaper.query, None, 2)
@@ -657,9 +673,10 @@ def test_editsub_cancel_keeps_the_subscription_and_another_users_subscription_is
     run(flow.start_edit(USER, sub))
     tap(flow, screen, CONFIRM)
     tap(flow, screen, screen.last()[1][0][0].data)  # the only chat goes
-    assert [b.text for row in screen.last()[1] for b in row] == ["@bikes"]  # back to a suggestion, and Save is gone
-    assert tap(flow, screen, SAVE) == EN.no_chats
-    run(flow.on_text(USER, EN.cancel))  # the reply keyboard's Cancel
+    assert [b.text for row in screen.last()[1] for b in row] == ["@bikes"]  # back to a suggestion
+    save(flow)
+    assert screen.last()[0] == EN.no_chats
+    cancel_chats(flow, screen)
     assert screen.last()[0] == EN.edit_cancelled.format(id=sub)
     assert screen.picker is None
     [row] = subscriptions.list_all(db, user_id=USER)
@@ -672,7 +689,7 @@ def test_a_subscription_removed_while_editing_drops_the_draft(db):
     run(flow.start_edit(USER, sub))
     tap(flow, screen, CONFIRM)
     subscriptions.deactivate(db, sub)
-    assert tap(flow, screen, SAVE) is None
+    save(flow)
     assert screen.last()[0] == EN.edit_missing.format(id=sub)
     assert drafts.get(db, USER) is None
     assert screen.with_buttons() == [screen.sent[-1]]  # only the Mini App button
@@ -685,7 +702,7 @@ def test_addsub_after_editsub_adds_a_new_subscription(db):
     run(flow.start(USER, "flat"))
     tap(flow, screen, CONFIRM)
     run(flow.on_text(USER, "@flats_prague"))
-    tap(flow, screen, SAVE)
+    save(flow)
     assert [row.query for row in subscriptions.list_all(db, user_id=USER)] == ["q", FLAT.query]
 
 
@@ -697,7 +714,7 @@ def test_every_step_of_a_draft_is_an_event_with_its_session(db):
     run(flow.on_text(USER, "@flats_prague @rooms and @no"))
     tap(flow, screen, screen.last()[1][1][0].data)  # @rooms goes
     tap(flow, screen, CONFIRM, message_id=1)  # an old message
-    tap(flow, screen, SAVE)
+    save(flow)
     [sub] = subscriptions.list_all(db, user_id=USER)
 
     log = events_of(db)
@@ -944,17 +961,17 @@ def chats_stage(db):
 
 def test_the_picker_shows_with_the_chats_and_goes_when_the_flow_ends(db):
     flow, screen = chats_stage(db)
-    prompt, group, channel, cancel = screen.picker  # pyright: ignore[reportGeneralTypeIssues]
-    assert (group, channel, cancel) == (EN.pick_group, EN.pick_channel, EN.cancel)
+    prompt, labels = screen.picker  # pyright: ignore[reportGeneralTypeIssues]
+    assert labels == PickerLabels(EN.pick_group, EN.pick_channel, EN.save, EN.cancel)
     assert prompt == f"{EN.chats_ask} {EN.pick_prompt}"  # the prompt says what the buttons do
     assert len(screen.sent) == 1  # the proposal; with no earlier chats to suggest there is no chats message
     run(flow.on_text(USER, "@flats_prague"))
-    tap(flow, screen, SAVE)
+    save(flow)
     assert screen.picker is None
 
     flow, screen = chats_stage(db)
     assert screen.picker is not None
-    run(flow.on_text(USER, EN.cancel))
+    cancel_chats(flow, screen)
     assert screen.picker is None
 
 
@@ -963,7 +980,7 @@ def test_cancel_on_the_reply_keyboard_drops_the_draft_in_either_language(db):
         flow, screen = chats_stage(db)
         run(flow.on_text(USER, "@flats_prague"))
         assert drafts.get(db, USER) is not None
-        assert run(flow.on_text(USER, f" {label} "))
+        cancel_chats(flow, screen, f" {label} ")
         assert drafts.get(db, USER) is None
         assert screen.picker is None
         assert screen.last()[0] == EN.cancelled
@@ -989,7 +1006,7 @@ def test_a_private_group_from_the_picker_is_kept_by_id_and_the_bot_is_promised(d
     assert "Chats: Secret flats" in text
     assert drafts.get(db, USER).chats == ("-1000000000999",)  # pyright: ignore[reportOptionalMemberAccess]
     run(flow.on_text(USER, "@flats_prague"))
-    tap(flow, screen, SAVE)
+    save(flow)
     [row] = subscriptions.list_all(db, user_id=USER)
     assert [str(chat.ref) for chat in row.chats] == ["-1000000000999", "@flats_prague"]
 
@@ -1040,7 +1057,7 @@ def test_a_subscription_removed_while_editing_takes_the_reply_keyboard_too(db):
     tap(flow, screen, CONFIRM)
     assert screen.picker is not None
     subscriptions.deactivate(db, sub)
-    tap(flow, screen, SAVE)
+    save(flow)
     assert screen.picker is None
 
 
@@ -1080,6 +1097,56 @@ def test_the_chats_stage_keeps_one_chats_message_that_moves_under_each_addition(
     chats_messages = [m for m in screen.messages.values() if m[0].startswith(EN.chats_label)]
     assert chats_messages == [screen.messages[third]]
     assert "A, @chat_b, C" in screen.messages[third][0]  # the chats the subscription will read
-    assert Callback(EN.save, SAVE) in screen.messages[third][1][-1]
-    tap(flow, screen, CHAT + chat_key("@chat_b"))  # a tap edits the same message
+    tap(flow, screen, CHAT + chat_key("@chat_b"))  # taps edit the same message
     assert screen.sent[-1] == third and "@chat_b" not in screen.messages[third][0]
+
+
+def test_the_chats_message_is_a_checklist_and_an_unchecked_chat_stays_in_it(db):
+    flow, screen = chats_stage(db)
+    run(flow.on_text(USER, "@chat_a @chat_b"))
+    a, b = (row[0].data for row in screen.last()[1])
+    assert tap(flow, screen, a) is None  # one tap, no question
+    assert [row[0].text for row in screen.last()[1]] == ["@chat_a", "✓ @chat_b"]  # in place, without the check
+    assert drafts.get(db, USER).chats == ("@chat_b",)  # pyright: ignore[reportOptionalMemberAccess]
+    tap(flow, screen, b)
+    assert screen.last()[0] == EN.chats_recent  # nothing picked, but there is still something to tap
+    assert [row[0].text for row in screen.last()[1]] == ["@chat_a", "@chat_b"]
+    tap(flow, screen, a)
+    assert [row[0].text for row in screen.last()[1]] == ["✓ @chat_a", "@chat_b"]
+    assert drafts.get(db, USER).chats == ("@chat_a",)  # pyright: ignore[reportOptionalMemberAccess]
+
+
+def test_cancel_in_the_chats_stage_asks_and_no_keeps_the_draft(db):
+    flow, screen = chats_stage(db)
+    run(flow.on_text(USER, "@chat_a"))
+    assert run(flow.on_text(USER, EN.cancel))
+    text, keyboard = screen.last()
+    assert text == EN.cancel_ask
+    yes, no = keyboard[0]
+    assert (yes.text, yes.style, no.text, no.data.startswith(CANCEL_NO)) == (
+        EN.cancel_yes,
+        "danger",
+        EN.cancel_no,
+        True,
+    )
+    question = screen.sent[-1]
+    assert tap(flow, screen, no.data) is None
+    assert question in screen.deleted and drafts.get(db, USER) is not None and screen.picker is not None
+    run(flow.on_text(USER, EN.cancel))  # asked again, then left unanswered
+    unanswered = screen.sent[-1]
+    run(flow.start(USER))  # a new draft: the old question no longer acts
+    assert tap(flow, screen, yes.data, unanswered) == EN.stale
+    assert drafts.get(db, USER).stage == "describe"  # pyright: ignore[reportOptionalMemberAccess]
+
+
+def test_save_on_the_reply_keyboard_saves_and_a_leftover_one_only_goes(db):
+    flow, screen = chats_stage(db)
+    save(flow)
+    assert screen.last()[0] == EN.no_chats  # nothing picked yet
+    run(flow.on_text(USER, "@chat_a"))
+    save(flow)
+    assert [str(c.ref) for c in subscriptions.list_all(db, user_id=USER)[0].chats] == ["@chat_a"]
+    assert screen.picker is None
+    before = len(screen.sent)
+    assert run(flow.on_text(USER, RU.save))  # no draft: swallowed, no hint
+    assert len(screen.sent) == before

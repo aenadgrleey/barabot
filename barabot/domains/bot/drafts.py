@@ -66,6 +66,13 @@ class Draft:
     keyboard_msg_id: int | None = None
     subscription_id: int | None = None  # the subscription being changed; None adds a new one
     session: str = ""  # see new_session; '' for drafts started before sessions existed
+    listed: tuple[str, ...] = ()  # chats shown as buttons in this draft, picked or unchecked, in order; see shown
+
+    @property
+    def shown(self) -> tuple[str, ...]:
+        """The chats the chats message lists, picked or not. A picked chat is listed even when `listed` misses
+        it, as with a subscription being changed."""
+        return tuple(dict.fromkeys([*self.listed, *self.chats]))
 
 
 def new_session() -> str:
@@ -105,6 +112,7 @@ def get(db_path: Path, user_id: int) -> Draft | None:
         query=row["query"],
         dialog=tuple(Turn(turn["role"], turn["text"]) for turn in json.loads(row["dialog"])),
         chats=tuple(json.loads(row["chats"])),
+        listed=tuple(json.loads(row["listed"])),
         keyboard_msg_id=row["keyboard_msg_id"],
         subscription_id=row["subscription_id"],
         session=row["session"],
@@ -119,8 +127,8 @@ def save(db_path: Path, draft: Draft) -> None:
         with transaction(conn):
             conn.execute(
                 "INSERT OR REPLACE INTO drafts "
-                "(user_id, stage, author, author_not, query, dialog, chats, keyboard_msg_id, subscription_id, "
-                "session, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))",
+                "(user_id, stage, author, author_not, query, dialog, chats, listed, keyboard_msg_id, "
+                "subscription_id, session, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))",
                 (
                     draft.user_id,
                     draft.stage,
@@ -129,6 +137,7 @@ def save(db_path: Path, draft: Draft) -> None:
                     draft.query,
                     json.dumps(dialog, ensure_ascii=False),
                     json.dumps(list(draft.chats), ensure_ascii=False),
+                    json.dumps(list(draft.listed), ensure_ascii=False),
                     draft.keyboard_msg_id,
                     draft.subscription_id,
                     draft.session,

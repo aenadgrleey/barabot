@@ -82,7 +82,7 @@ EVENTS: dict[str, str] = {
         "barabot does not read yet, taken with a note that the bot will ask to be added), chats (picked after it), "
         "source (text: typed or pasted, picker: chosen with the chat picker)"
     ),
-    "draft.chat_tapped": "A tap on a chat button. props: picked (true: added a recent chat, false: took one out)",
+    "draft.chat_tapped": "A tap on a chat button. props: picked (true: checked a chat, false: unchecked one)",
     "draft.cancelled": "Cancel on a draft. props: stage (describe, proposed or chats)",
     "draft.saved": "Save stored the draft, after the API recorded subscription.*. props: chats",
     # The bot in group chats, see barabot/domains/bot/groups.py.

@@ -316,6 +316,8 @@ CREATE TABLE IF NOT EXISTS drafts (
     query           TEXT,
     dialog          TEXT    NOT NULL DEFAULT '[]',
     chats           TEXT    NOT NULL DEFAULT '[]',
+    -- every chat the draft shows as a button, picked or unchecked, so an unchecked chat stays in the list
+    listed          TEXT    NOT NULL DEFAULT '[]',
     keyboard_msg_id INTEGER,
     subscription_id INTEGER,
     updated_at      TEXT    NOT NULL DEFAULT (datetime('now')),
@@ -430,7 +432,11 @@ _ADDED_COLUMNS = {
         "probation": "INTEGER NOT NULL DEFAULT 0",
     },
     "jev_usage": {"source": "TEXT NOT NULL DEFAULT 'jev'"},
-    "drafts": {"subscription_id": "INTEGER", "session": "TEXT NOT NULL DEFAULT ''"},
+    "drafts": {
+        "subscription_id": "INTEGER",
+        "session": "TEXT NOT NULL DEFAULT ''",
+        "listed": "TEXT NOT NULL DEFAULT '[]'",
+    },
 }
 
 

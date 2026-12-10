@@ -53,14 +53,15 @@ def test_the_picker_buttons_open_telegrams_chat_picker_and_serialise():
         RequestPeerTypeChat,
     )
 
-    from barabot.domains.bot.addsub import PICK_CHANNEL, PICK_GROUP, Picked
+    from barabot.domains.bot.addsub import PICK_CHANNEL, PICK_GROUP, Picked, PickerLabels
     from barabot.domains.bot.service import picked, picker
 
-    markup_ = picker("Pick a group", "Pick a channel", "Cancel")
+    markup_ = picker(PickerLabels("Pick a group", "Pick a channel", "Save", "Cancel"))
     assert bytes(markup_)  # Telethon can send it
     group, channel = markup_.rows[0].buttons
-    [cancel] = markup_.rows[1].buttons
-    assert cancel.text == "Cancel" and isinstance(cancel.type, ButtonTypeDefault)
+    save, cancel = markup_.rows[1].buttons
+    assert save.text == "Save" and isinstance(save.type, ButtonTypeDefault) and save.style.bg_success
+    assert cancel.text == "Cancel" and isinstance(cancel.type, ButtonTypeDefault) and cancel.style is None
     assert [b.text for b in (group, channel)] == ["Pick a group", "Pick a channel"]
     assert all(isinstance(b.type, InputButtonTypeRequestPeer) for b in (group, channel))
     assert (group.type.button_id, type(group.type.peer_type)) == (PICK_GROUP, RequestPeerTypeChat)
@@ -111,7 +112,9 @@ def test_the_picker_goes_out_on_a_message_with_a_reply_keyboard_of_its_own():
 
     client = Client()
     screen = TelethonScreen(SimpleNamespace(client=client))  # pyright: ignore[reportArgumentType]
-    asyncio.run(screen.show_picker(1, "Which chats?", "Group", "Channel", "Cancel"))
+    from barabot.domains.bot.addsub import PickerLabels
+
+    asyncio.run(screen.show_picker(1, "Which chats?", PickerLabels("Group", "Channel", "Save", "Cancel")))
     [(text, reply)] = client.calls
     assert (text, isinstance(reply, ReplyKeyboardMarkup)) == ("Which chats?", True)
 
@@ -143,3 +146,16 @@ def test_a_picker_answer_is_read_from_the_raw_update_since_new_message_drops_it(
     in_group = UpdateNewMessage(MessageService(1, PeerChat(7), now, action=action), pts=1, pts_count=1)
     text = UpdateNewMessage(Message(1, PeerUser(42), now, "hi"), pts=1, pts_count=1)
     assert [picker_answer(u) for u in (outgoing, in_group, text, object())] == [None, None, None, None]
+
+
+def test_a_button_carries_its_colour_and_a_plain_one_none():
+    from barabot.domains.bot.addsub import Link
+
+    rows = markup(  # pyright: ignore[reportOptionalMemberAccess]
+        [[Callback("Remove?", "x", "danger"), Callback("plain", "y")], [Link("Add me", "https://t.me/b", "primary")]]
+    ).rows
+    danger, plain = rows[0].buttons
+    [add] = rows[1].buttons
+    assert danger.style.bg_danger and not danger.style.bg_success and plain.style is None
+    assert add.style.bg_primary
+    assert bytes(ReplyInlineMarkup(rows))  # Telethon can send it
