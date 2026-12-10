@@ -31,16 +31,18 @@ joined like any other chat, each becomes a `chats` row whose `parent_id`
 is the folder row, and the folder row becomes `expanded`. Later edits to
 the folder are not followed.
 
-Telegram limits joins, so there is a pause between them, and a FloodWait
-ends the round and waits as long as Telegram asks. Any other answer nobody
-expected is about one chat: that chat stays as it was, the chats behind it
-still get their turn, and the round raises the error once it is through.
+Telegram limits joins, so there is a pause between them, randomised so that
+it does not look like a timer, and a FloodWait ends the round and waits as
+long as Telegram asks. Any other answer nobody expected is about one chat:
+that chat stays as it was, the chats behind it still get their turn, and the
+round raises the error once it is through.
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
+import random
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -57,6 +59,7 @@ JOIN_PAUSE = 10.0  # seconds between two joins
 MAX_LIST_CHATS = 50  # channels taken from one folder link
 REQUESTED_RETRY = "-15 minutes"  # SQLite datetime modifiers
 FAILED_RETRY = "-1 day"
+PAUSE_SPREAD = 0.5  # a pause lasts between 1 - PAUSE_SPREAD and 1 + PAUSE_SPREAD of JOIN_PAUSE
 DETAILS_REFRESH = "-7 days"
 
 # Telegram's answers that mean this reference will not get us into a chat.
@@ -256,7 +259,7 @@ class ChatJoiner:
         due = await asyncio.to_thread(self._due)
         for n, chat in enumerate(due):
             if n:
-                await asyncio.sleep(self._pause)
+                await self._wait()
             try:
                 await self._try(chat)
             except errors.FloodWaitError:
@@ -267,7 +270,7 @@ class ChatJoiner:
         stale = await asyncio.to_thread(self._stale)
         for n, (row_id, chat_id) in enumerate(stale):
             if n or due:
-                await asyncio.sleep(self._pause)
+                await self._wait()
             try:
                 await self._fill_details(row_id, chat_id)
             except errors.FloodWaitError:
@@ -278,6 +281,9 @@ class ChatJoiner:
         if unexpected:
             raise unexpected[0]
         return len(due) + len(stale)
+
+    async def _wait(self) -> None:
+        await asyncio.sleep(self._pause * random.uniform(1 - PAUSE_SPREAD, 1 + PAUSE_SPREAD))
 
     async def _try(self, chat: Due) -> None:
         if isinstance(chat.ref, ChatList):
@@ -339,7 +345,7 @@ class ChatJoiner:
         children: list[Child] = []
         for n, channel in enumerate(channels):
             if n:
-                await asyncio.sleep(self._pause)
+                await self._wait()
             children.append(_child(channel, await self._join_channel(channel)))
         joined = await asyncio.to_thread(self._save_expansion, row_id, title, children)
         for chat_id in joined:
