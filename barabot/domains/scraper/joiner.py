@@ -37,6 +37,12 @@ is left for the bot: the row fails with needs_bot set, the chat's ID is stored, 
 asks the owner to add it, see barabot/domains/bot/groups.py. The joiner never tries such a
 row again.
 
+A joined chat stays on probation for PROBATION: the joiner checks that the scraper account
+is still a member after each of those delays. Anti-spam bots in a group ask a new member to
+prove they are human and remove whoever does not. The joiner does not answer them. A chat
+that dropped the account fails the same way, with needs_bot set when it is a group, so the
+bot is asked for instead of the same join being tried again.
+
 Telegram limits joins, so there is a pause between them, randomised so that
 it does not look like a timer, and a FloodWait ends the round and waits as
 long as Telegram asks. Any other answer nobody expected is about one chat:
@@ -67,6 +73,7 @@ MAX_LIST_CHATS = 50  # channels taken from one folder link
 REQUESTED_RETRY = "-15 minutes"  # SQLite datetime modifiers
 FAILED_RETRY = "-1 day"
 PAUSE_SPREAD = 0.5  # a pause lasts between 1 - PAUSE_SPREAD and 1 + PAUSE_SPREAD of JOIN_PAUSE
+PROBATION = (30, 300, 1800)  # seconds after a join when the joiner checks that the account is still in
 DETAILS_REFRESH = "-7 days"
 
 # Telegram's answers that mean this reference will not get us into a chat.
@@ -303,9 +310,20 @@ class ChatJoiner:
             except errors.RPCError as exc:
                 log.warning("Joining %s raised %s; it stays %s", chat.ref, exc, chat.status.value)
                 unexpected.append(exc)
+        checks = await asyncio.to_thread(self._probation_due)
+        for n, (chat_id, left) in enumerate(checks):
+            if n or due:
+                await self._wait()
+            try:
+                await self._verify(chat_id, left)
+            except errors.FloodWaitError:
+                raise
+            except errors.RPCError as exc:
+                log.warning("Checking that we are still in chat %s raised %s", chat_id, exc)
+                unexpected.append(exc)
         stale = await asyncio.to_thread(self._stale)
         for n, (row_id, chat_id) in enumerate(stale):
-            if n or due:
+            if n or due or checks:
                 await self._wait()
             try:
                 await self._fill_details(row_id, chat_id)
@@ -316,7 +334,7 @@ class ChatJoiner:
                 unexpected.append(exc)
         if unexpected:
             raise unexpected[0]
-        return len(due) + len(stale)
+        return len(due) + len(checks) + len(stale)
 
     async def _wait(self) -> None:
         await asyncio.sleep(self._pause * random.uniform(1 - PAUSE_SPREAD, 1 + PAUSE_SPREAD))
@@ -335,6 +353,32 @@ class ChatJoiner:
             log.info("Not joining %s: %s", chat.ref, outcome.reason)
         else:
             log.warning("Cannot join %s: %s", chat.ref, outcome.reason)
+
+    async def _verify(self, chat_id: int, left: int) -> None:
+        """One probation check: still a member, or out. `left` counts the checks due, this one included."""
+        try:
+            member = await is_member(self._client, chat_id)
+        except ValueError:
+            log.warning("Cannot check that we are still in chat %s: the client does not know it", chat_id)
+            return
+        if member:
+            await asyncio.to_thread(self._probation_passed, chat_id, left - 1)
+            return
+        group = await self._is_group(chat_id)
+        await asyncio.to_thread(self._dropped, chat_id, group)
+        log.warning(
+            "The scraper account is no longer in chat %s, probably removed by an anti-spam bot; %s",
+            chat_id,
+            "the bot is asked to come in" if group else "the chat is not read",
+        )
+
+    async def _is_group(self, chat_id: int) -> bool:
+        """Whether the bot could come into this chat; a chat Telegram will not show counts as a group."""
+        try:
+            entity = await self._client.get_entity(chat_id)
+        except (ValueError, errors.RPCError):
+            return True
+        return bool(getattr(entity, "megagroup", True))
 
     async def _fill_details(self, row_id: int, chat_id: int) -> None:
         """Look up a joined chat. A failed lookup keeps the chat joined, since the scraper reads it, and waits."""
@@ -483,17 +527,65 @@ class ChatJoiner:
         conn = connect(self._db_path)
         try:
             with transaction(conn):
+                joined = outcome.status is ChatStatus.JOINED_SCRAPER
                 conn.execute(
                     "UPDATE chats SET status = ?, chat_id = COALESCE(?, chat_id), title = COALESCE(?, title), "
-                    "needs_bot = needs_bot OR ?, updated_at = datetime('now') WHERE id = ? AND status = ?",
+                    "needs_bot = needs_bot OR ?, "
+                    "joined_at = CASE WHEN ? THEN datetime('now') ELSE joined_at END, "
+                    "probation = CASE WHEN ? THEN ? ELSE probation END, "
+                    "updated_at = datetime('now') WHERE id = ? AND status = ?",
                     (
                         outcome.status.value,
                         outcome.chat_id,
                         outcome.title,
                         outcome.needs_bot,
+                        joined,
+                        joined,
+                        len(PROBATION),
                         row_id,
                         was.value,
                     ),
+                )
+        finally:
+            conn.close()
+
+    def _probation_due(self) -> list[tuple[int, int]]:
+        """Joined chats whose next membership check has come, as (chat ID, checks due including that one)."""
+        conn = connect(self._db_path)
+        try:
+            rows = conn.execute(
+                "SELECT chat_id, MAX(probation) AS probation, "
+                "MIN(CAST(strftime('%s', 'now') AS INTEGER) - CAST(strftime('%s', joined_at) AS INTEGER)) AS age "
+                "FROM chats WHERE status = 'joined_scraper' AND probation > 0 AND chat_id IS NOT NULL "
+                "AND joined_at IS NOT NULL GROUP BY chat_id ORDER BY MIN(joined_at)"
+            ).fetchall()
+            return [
+                (row["chat_id"], row["probation"])
+                for row in rows
+                if row["age"] >= PROBATION[len(PROBATION) - row["probation"]]
+            ]
+        finally:
+            conn.close()
+
+    def _probation_passed(self, chat_id: int, left: int) -> None:
+        conn = connect(self._db_path)
+        try:
+            with transaction(conn):
+                conn.execute(
+                    "UPDATE chats SET probation = ? WHERE chat_id = ? AND status = 'joined_scraper'", (left, chat_id)
+                )
+        finally:
+            conn.close()
+
+    def _dropped(self, chat_id: int, group: bool) -> None:
+        """The account is out of the chat: its rows fail, and for a group the bot is asked instead."""
+        conn = connect(self._db_path)
+        try:
+            with transaction(conn):
+                conn.execute(
+                    "UPDATE chats SET status = 'failed', needs_bot = ?, probation = 0, updated_at = datetime('now') "
+                    "WHERE chat_id = ? AND status = 'joined_scraper'",
+                    (group, chat_id),
                 )
         finally:
             conn.close()
@@ -522,9 +614,12 @@ class ChatJoiner:
                             child.outcome.status.value,
                         ),
                     )
+                    joined_now = child.outcome.status is ChatStatus.JOINED_SCRAPER
                     conn.execute(
                         "UPDATE chats SET title = ?, parent_id = COALESCE(parent_id, ?), chat_id = ?, status = ?, "
                         "needs_bot = needs_bot OR ?, "
+                        "joined_at = CASE WHEN ? THEN datetime('now') ELSE joined_at END, "
+                        "probation = CASE WHEN ? THEN ? ELSE probation END, "
                         "updated_at = datetime('now') WHERE kind = ? AND value = ? AND status != 'joined_bot'",
                         (
                             child.outcome.title,
@@ -532,6 +627,9 @@ class ChatJoiner:
                             child.outcome.chat_id,
                             child.outcome.status.value,
                             child.outcome.needs_bot,
+                            joined_now,
+                            joined_now,
+                            len(PROBATION),
                             child.kind,
                             child.value,
                         ),

@@ -37,6 +37,7 @@ class FakeClient:
         self.dialog_filters = []
         self.folder_error = None
         self.member = set()
+        self.kicked = set()  # channel IDs that dropped the account after it joined
         self.approval_needed = set()
         self.flood = False
         self.not_ours = set()  # marked chat IDs the tgmux gateway keeps from barabot
@@ -71,7 +72,7 @@ class FakeClient:
         if self.flood:
             raise errors.FloodWaitError(request, capture=42)
         if isinstance(request, functions.channels.GetParticipantRequest):
-            if request.channel.channel_id not in self.member:
+            if request.channel.channel_id in self.kicked or request.channel.channel_id not in self.member:
                 raise errors.UserNotParticipantError(request)
             return SimpleNamespace(participant=types.ChannelParticipant(user_id=1, date=None))
         if isinstance(request, functions.chatlists.CheckChatlistInviteRequest):
@@ -502,6 +503,14 @@ def row(db, value):
         conn.close()
 
 
+def age(db, seconds):
+    """Make every join `seconds` older."""
+    conn = connect(db)
+    conn.execute("UPDATE chats SET joined_at = datetime('now', ?)", (f"-{seconds} seconds",))
+    conn.commit()
+    conn.close()
+
+
 def test_a_group_that_needs_approval_is_left_to_the_bot_and_never_tried_again(db):
     subscriptions.save(db, user_id=USER, author="a", query="q", chats=["@flats"])
     client = FakeClient()
@@ -551,3 +560,63 @@ def test_a_folder_child_that_needs_approval_is_left_to_the_bot(db):
     run(db, client)
     assert (row(db, "-1000000000111")["status"], row(db, "-1000000000111")["needs_bot"]) == ("joined_scraper", 0)
     assert (row(db, "-1000000000112")["status"], row(db, "-1000000000112")["needs_bot"]) == ("failed", 1)
+
+
+def test_a_joined_chat_is_checked_after_30_seconds_5_minutes_and_30_minutes(db):
+    subscriptions.save(db, user_id=USER, author="a", query="q", chats=["@flats"])
+    client = FakeClient()
+    run(db, client)
+    assert (row(db, "flats")["probation"], row(db, "flats")["joined_at"] is not None) == (3, True)
+
+    def checks():
+        return len([r for r in client.requests if isinstance(r, functions.channels.GetParticipantRequest)])
+
+    assert run(db, client)[0] == 0 and checks() == 0  # too early
+    for passed, (seconds, left) in enumerate([(31, 2), (301, 1), (1801, 0)], start=1):
+        age(db, seconds)
+        assert run(db, client)[0] == 1
+        assert (checks(), row(db, "flats")["probation"]) == (passed, left)
+    age(db, 99999)
+    assert run(db, client)[0] == 0  # probation is over
+    assert row(db, "flats")["status"] == "joined_scraper"
+
+
+def test_a_group_that_removed_the_scraper_fails_and_is_left_to_the_bot(db, caplog):
+    subscriptions.save(db, user_id=USER, author="a", query="q", chats=["@flats"])
+    client = FakeClient()
+    run(db, client)
+    client.kicked = {111}  # a captcha bot removed the account
+    age(db, 31)
+    with caplog.at_level(logging.WARNING):
+        _, joined = run(db, client)
+    assert joined == []
+    flats = row(db, "flats")
+    assert (flats["status"], flats["needs_bot"], flats["probation"]) == ("failed", 1, 0)
+    assert "anti-spam" in caplog.text
+    conn = connect(db)
+    conn.execute("UPDATE chats SET updated_at = datetime('now', '-3 days')")
+    conn.close()
+    assert run(db, client)[0] == 0  # no second try into the same captcha
+
+
+def test_a_channel_that_removed_the_scraper_just_fails(db):
+    subscriptions.save(db, user_id=USER, author="a", query="q", chats=["@flats"])
+    client = FakeClient()
+    client.usernames["flats"] = channel(111, "Flats", broadcast=True)
+    run(db, client)
+    client.kicked = {111}
+    age(db, 31)
+    run(db, client)
+    assert (row(db, "flats")["status"], row(db, "flats")["needs_bot"]) == ("failed", 0)
+
+
+def test_a_chat_the_client_cannot_check_stays_on_probation(db, caplog):
+    subscriptions.save(db, user_id=USER, author="a", query="q", chats=["@flats"])
+    client = FakeClient()
+    run(db, client)
+    del client.usernames["flats"]  # nothing left in the client's cache
+    age(db, 31)
+    with caplog.at_level(logging.WARNING):
+        run(db, client)
+    assert (row(db, "flats")["status"], row(db, "flats")["probation"]) == ("joined_scraper", 3)
+    assert "does not know it" in caplog.text
