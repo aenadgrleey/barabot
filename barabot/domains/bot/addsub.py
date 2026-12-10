@@ -9,7 +9,17 @@ The flow, one draft per user (see `drafts.py`):
 3. Confirm moves to chats. The user sends @usernames and t.me links as
    text, several per message, or taps chats from earlier subscriptions.
    Links are found by regex and checked by `parse_chat`; whatever looks
-   like a chat but does not parse is reported back. Every picked chat is
+   like a chat but does not parse is reported back. The prompt carries a
+   reply keyboard: two buttons open Telegram's own chat picker, which lists
+   the user's chats and hands the bot the one they choose, see `Picked`,
+   and a third is Cancel, which sends its label as a message. Telegram puts
+   one keyboard on a message, so the inline buttons come in a second message,
+   sent only once it has something: earlier chats to tap, or a picked chat.
+   There is one such message at a time: each chat the user adds deletes it
+   and sends it again under their message, and a tap on it edits it. A chat with a
+   @username is named by it; a private group by its ID, which asks for the
+   bot after saving, see groups.py; a private channel needs an invite link,
+   since only an admin can add the bot there. Every picked chat is
    a button too, and tapping it takes the chat out. Save appears once a
    chat is picked and goes away with the last one.
 4. Save stores the subscription through `BarabotApi`, like every other
@@ -49,18 +59,19 @@ from typing import Protocol
 
 from barabot.api import ApiError, BarabotApi, SubscriptionNotFound
 from barabot.core import events
-from barabot.core.chats import ChatId, parse_chat
+from barabot.core.chats import ChatId, Username, parse_chat
 from barabot.domains.bot import drafts, language
 from barabot.domains.bot.drafter import MAX_MESSAGE, Drafter, DraftFailed, Proposal, Question
 from barabot.domains.bot.drafts import Draft, RecentChat, Turn
 from barabot.domains.bot.subscriptions import named_chats
-from barabot.domains.bot.texts import Texts, texts
+from barabot.domains.bot.texts import EN, RU, Texts, texts
 
 log = logging.getLogger(__name__)
 
 PREFIX = "addsub:"
 CONFIRM = PREFIX + "confirm"
 CANCEL = PREFIX + "cancel"
+CANCEL_LABELS = frozenset({EN.cancel, RU.cancel})  # what tapping Cancel on the reply keyboard sends, in any language
 SAVE = PREFIX + "save"
 CHAT = PREFIX + "chat:"  # + chat_key() of a picked or a recent chat
 
@@ -96,6 +107,20 @@ class Link:
 
 Keyboard = Sequence[Sequence[Callback | WebApp | Link]]
 
+PICK_GROUP = 1  # ids of the picker buttons; Telegram sends back the one that was tapped
+PICK_CHANNEL = 2
+
+
+@dataclass(frozen=True)
+class Picked:
+    """A chat the user chose in Telegram's picker."""
+
+    chat_id: int  # marked
+    title: str | None
+    username: str | None  # without @, None for a private chat
+    broadcast: bool  # chosen with the channel button
+    basic_group: bool = False  # not a supergroup: no t.me/c link ever leads to it, and the bot cannot read it
+
 
 class Screen(Protocol):
     """The bot's chat with one user."""
@@ -109,6 +134,19 @@ class Screen(Protocol):
         ...
 
     async def clear_keyboard(self, user_id: int, message_id: int) -> None: ...
+
+    async def delete(self, user_id: int, message_id: int) -> None:
+        """Delete a message the bot sent; one Telegram will not delete loses its buttons instead."""
+        ...
+
+    async def show_picker(
+        self, user_id: int, text: str, group_label: str, channel_label: str, cancel_label: str
+    ) -> None:
+        """Send a message that puts buttons under the user's message box: the two that open Telegram's chat
+        picker, and Cancel, which sends its label as a message."""
+        ...
+
+    async def hide_picker(self, user_id: int) -> None: ...
 
 
 def extract_chats(text: str) -> tuple[list[str], list[str]]:
@@ -145,15 +183,16 @@ def chats_screen(
     if draft.chats:
         text = t.chats_label + ", ".join(labels.get(chat, chat) for chat in draft.chats) + "\n\n" + t.chats_more
     else:
-        text = t.chats_ask + (t.chats_recent if recent else "")
+        text = t.chats_recent if recent else t.chats_empty
     if note:
         text = note + "\n\n" + text
     picked = set(draft.chats)
     buttons = [("✓ " + labels.get(chat, chat), chat) for chat in draft.chats]
     buttons += [(chat.label, str(chat.ref)) for chat in recent if str(chat.ref) not in picked]
     rows: list[list[Callback | WebApp]] = [[Callback(label, CHAT + chat_key(chat))] for label, chat in buttons]
-    # Save shows only with a chat picked: a subscription without chats reads nothing.
-    rows.append([Callback(t.save, SAVE), Callback(t.cancel, CANCEL)] if draft.chats else [Callback(t.cancel, CANCEL)])
+    # Save shows only with a chat picked: a subscription without chats reads nothing. Cancel is on the reply keyboard.
+    if draft.chats:
+        rows.append([Callback(t.save, SAVE)])
     return text, rows
 
 
@@ -180,9 +219,7 @@ class AddSubFlow:
         """/addsub, replacing any draft the user had. Text after the command is the first description."""
         async with self._locks[user_id]:
             t = await self._texts(user_id)
-            old = await self._get(user_id)
-            if old is not None and old.keyboard_msg_id is not None:
-                await self._screen.clear_keyboard(user_id, old.keyboard_msg_id)
+            await self._replace(await self._get(user_id))
             draft = Draft(user_id, "describe", session=drafts.new_session())
             await self._event(draft, "draft.started", described=bool(text.strip()))
             if text.strip():
@@ -205,9 +242,7 @@ class AddSubFlow:
                     [[WebApp(t.open_subscriptions, self._miniapp_url)]],
                 )
                 return
-            old = await self._get(user_id)
-            if old is not None and old.keyboard_msg_id is not None:
-                await self._screen.clear_keyboard(user_id, old.keyboard_msg_id)
+            await self._replace(await self._get(user_id))
             draft = Draft(
                 user_id,
                 "proposed",
@@ -232,10 +267,15 @@ class AddSubFlow:
         """A message that is not a command. False when the user has no draft, so it is not for this flow."""
         async with self._locks[user_id]:
             draft = await self._get(user_id)
+            cancel = text.strip() in CANCEL_LABELS
             if draft is None:
-                return False
+                if cancel:  # a reply keyboard left from a flow that is over: it goes, and nothing else happens
+                    await self._screen.hide_picker(user_id)
+                return cancel
             t = await self._texts(user_id)
-            if draft.stage == "chats":
+            if cancel:  # the reply keyboard's Cancel, or the same word typed at any stage
+                await self._cancel(draft, t)
+            elif draft.stage == "chats":
                 await self._add_chats(draft, text, t)
             else:
                 await self._describe(draft, text.strip(), t)
@@ -251,11 +291,7 @@ class AddSubFlow:
                 await self._screen.clear_keyboard(user_id, message_id)
                 return t.stale
             if data == CANCEL:
-                await self._event(draft, "draft.cancelled", stage=draft.stage)
-                await asyncio.to_thread(drafts.delete, self._db_path, user_id)
-                await self._screen.clear_keyboard(user_id, message_id)
-                cancelled = t.cancelled if draft.subscription_id is None else t.edit_cancelled
-                await self._screen.send(user_id, cancelled.format(id=draft.subscription_id))
+                await self._cancel(draft, t)
                 return None
             proposal = _proposal(draft)
             if data == CONFIRM and draft.stage == "proposed" and proposal is not None:
@@ -264,8 +300,14 @@ class AddSubFlow:
                     user_id, message_id, proposal_text(proposal, t, _title(draft, t)) + "\n\n" + t.confirmed
                 )
                 draft = replace(draft, stage="chats", dialog=())
+                # One keyboard per message: the prompt carries the reply keyboard, the chats message the inline one.
+                await self._screen.show_picker(
+                    user_id, f"{t.chats_ask} {t.pick_prompt}", t.pick_group, t.pick_channel, t.cancel
+                )
                 text, keyboard = await self._chats_screen(draft, t)
-                await self._save(replace(draft, keyboard_msg_id=await self._screen.send(user_id, text, keyboard)))
+                # Nothing to suggest, and so nothing to tap: no message until a chat is picked.
+                chats_msg_id = await self._screen.send(user_id, text, keyboard) if keyboard else None
+                await self._save(replace(draft, keyboard_msg_id=chats_msg_id))
                 return None
             if data.startswith(CHAT) and draft.stage == "chats":
                 return await self._toggle(draft, message_id, data.removeprefix(CHAT), t)
@@ -274,6 +316,17 @@ class AddSubFlow:
             await self._stale(user_id)
             await self._screen.clear_keyboard(user_id, message_id)
             return t.stale
+
+    async def _cancel(self, draft: Draft, t: Texts) -> None:
+        """Drop the draft. In the chats stage Cancel is a button of the reply keyboard, which goes with it."""
+        user_id = draft.user_id
+        await self._event(draft, "draft.cancelled", stage=draft.stage)
+        await asyncio.to_thread(drafts.delete, self._db_path, user_id)
+        await self._clear(draft)
+        if draft.stage == "chats":
+            await self._screen.hide_picker(user_id)
+        cancelled = t.cancelled if draft.subscription_id is None else t.edit_cancelled
+        await self._screen.send(user_id, cancelled.format(id=draft.subscription_id))
 
     async def _describe(self, draft: Draft, text: str, t: Texts) -> None:
         user_id = draft.user_id
@@ -315,8 +368,47 @@ class AddSubFlow:
             )
         )
 
+    async def on_picked(self, user_id: int, picks: Sequence[Picked]) -> None:
+        """Chats the user chose with the picker buttons. Outside the chats stage there is nothing to add them to."""
+        async with self._locks[user_id]:
+            draft = await self._get(user_id)
+            if draft is None or draft.stage != "chats":
+                await self._screen.hide_picker(user_id)  # left from a flow that is over
+                return
+            t = await self._texts(user_id)
+            found: list[str] = []
+            notes: list[str] = []
+            for pick in picks:
+                title = pick.title or str(pick.chat_id)
+                if pick.basic_group:
+                    notes.append(t.pick_basic_group.format(title=title))
+                    continue
+                if pick.username:
+                    ref = Username(pick.username.lower())
+                elif pick.broadcast:
+                    notes.append(t.pick_private_channel.format(title=title))
+                    continue
+                else:
+                    ref = ChatId(pick.chat_id)
+                await asyncio.to_thread(
+                    drafts.remember_chat,
+                    self._db_path,
+                    ref,
+                    pick.title,
+                    pick.chat_id if isinstance(ref, ChatId) else None,
+                )
+                found.append(str(ref))
+            await self._apply_chats(draft, found, [], t, notes, source="picker")
+
     async def _add_chats(self, draft: Draft, text: str, t: Texts) -> None:
         found, bad = extract_chats(text)
+        notes = [t.unreadable.format(chats=", ".join(bad))] if bad else []
+        await self._apply_chats(draft, found, bad, t, notes, source="text")
+
+    async def _apply_chats(
+        self, draft: Draft, found: list[str], bad: list[str], t: Texts, notes: list[str], *, source: str
+    ) -> None:
+        """Add chats the user sent or picked to the draft and show the chats screen again."""
         by_id = await self._unread_by_id(found)
         picked = len(dict.fromkeys([*draft.chats, *found]))
         await self._event(
@@ -326,21 +418,21 @@ class AddSubFlow:
             unreadable=len(bad),
             bot_needed=len(by_id),
             chats=min(picked, MAX_CHATS),
+            source=source,
         )
-        if not found and not bad:
+        if not found and not notes:
             await self._screen.send(draft.user_id, t.not_found)
             return
         chats = list(dict.fromkeys([*draft.chats, *found]))
-        notes = []
         if by_id:
-            notes.append(t.bot_needed)
-        if bad:
-            notes.append(t.unreadable.format(chats=", ".join(bad)))
+            notes.insert(0, t.bot_needed)
         if len(chats) > MAX_CHATS:
             chats = chats[:MAX_CHATS]
             notes.append(t.too_many.format(max=MAX_CHATS))
         draft = replace(draft, chats=tuple(chats))
-        await self._clear(draft)
+        # One chats message at a time: the old one goes, and the new one lands under what the user just sent.
+        if draft.keyboard_msg_id is not None:
+            await self._screen.delete(draft.user_id, draft.keyboard_msg_id)
         text, keyboard = await self._chats_screen(draft, t, " ".join(notes))
         await self._save(replace(draft, keyboard_msg_id=await self._screen.send(draft.user_id, text, keyboard)))
 
@@ -393,6 +485,7 @@ class AddSubFlow:
             # Removed while the user was changing it; the draft has nothing left to save into.
             await asyncio.to_thread(drafts.delete, self._db_path, user_id)
             await self._screen.clear_keyboard(user_id, message_id)
+            await self._screen.hide_picker(user_id)
             await self._screen.send(user_id, t.edit_missing.format(id=draft.subscription_id), open_app)
             return None
         except ApiError as exc:
@@ -402,6 +495,7 @@ class AddSubFlow:
         await asyncio.to_thread(drafts.link_turns, self._db_path, draft.session, row.id)
         await asyncio.to_thread(drafts.delete, self._db_path, user_id)
         await self._screen.clear_keyboard(user_id, message_id)
+        await self._screen.hide_picker(user_id)
         done = t.saved if draft.subscription_id is None else t.updated
         await self._screen.send(user_id, done.format(id=row.id), open_app)
         return None
@@ -458,6 +552,14 @@ class AddSubFlow:
         recent = await self._recent(draft.user_id)
         titles = await asyncio.to_thread(drafts.titles, self._db_path, draft.chats)
         return chats_screen(draft, recent, titles, t, note)
+
+    async def _replace(self, old: Draft | None) -> None:
+        """Take the buttons off a draft a new one replaces, the reply keyboard of the chats stage included."""
+        if old is None:
+            return
+        await self._clear(old)
+        if old.stage == "chats":
+            await self._screen.hide_picker(old.user_id)
 
     async def _clear(self, draft: Draft) -> None:
         if draft.keyboard_msg_id is not None:

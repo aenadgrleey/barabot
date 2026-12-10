@@ -239,6 +239,25 @@ def recent_chats(db_path: Path, user_id: int, limit: int = RECENT_CHATS) -> list
     return [RecentChat(row["id"], ref_from_row(row["kind"], row["value"]), row["title"]) for row in rows]
 
 
+def remember_chat(db_path: Path, ref: ChatRef, title: str | None, chat_id: int | None = None) -> None:
+    """Keep the title Telegram gave for a chat the user picked, so the draft can show it by name.
+
+    A row no subscription names is never joined or read. Saving the subscription finds it, and
+    a title the scraper looked up earlier wins over this one.
+    """
+    kind, value = ref_to_row(ref)
+    conn = connect(db_path)
+    try:
+        with transaction(conn):
+            conn.execute(
+                "INSERT INTO chats (kind, value, chat_id, title) VALUES (?, ?, ?, ?) "
+                "ON CONFLICT (kind, value) DO UPDATE SET title = COALESCE(chats.title, excluded.title)",
+                (kind, value, chat_id, title),
+            )
+    finally:
+        conn.close()
+
+
 def titles(db_path: Path, chats: Sequence[str]) -> dict[str, str]:
     """Titles of the given chats, str(ChatRef), that the scraper has looked up."""
     refs = {ref_to_row(parse_chat(chat)): chat for chat in chats}
