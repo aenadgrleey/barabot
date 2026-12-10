@@ -646,3 +646,27 @@ def test_a_new_title_of_a_chat_the_bot_reads_is_kept(db, tmp_path):
     client.chats[CHAT_ID] = channel(999, "Flats in Prague", megagroup=True)
     run(reader._on_action(SimpleNamespace(chat_id=CHAT_ID, new_title="Flats in Prague", new_photo=False)))
     assert chat_row(db)[2] == "Flats in Prague"
+
+
+def test_a_chat_the_joiner_left_to_the_bot_is_asked_about_by_the_name_the_user_gave(db, tmp_path):
+    sub = save(db, "@flats_prague")
+    conn = connect(db)
+    conn.execute(
+        "UPDATE chats SET status = 'failed', needs_bot = 1, chat_id = ? WHERE value = 'flats_prague'", (CHAT_ID,)
+    )
+    conn.commit()
+    conn.close()
+    screen = FakeScreen()
+
+    assert run(make_asker(db, screen).ask_once()) == 1
+    assert screen.messages[1][0] == EN.bot_request.format(link="@flats_prague", subs=bullets(sub), bot="@barrrrabot")
+    # Once the bot is in, the chat is read under the name the user gave.
+    reader, _, _, _ = make_reader(db, tmp_path)
+    run(reader._on_participant(ADDED))
+    assert chat_row(db, "flats_prague")[:2] == ("joined_bot", USER)
+
+
+def test_a_failed_chat_nobody_left_to_the_bot_is_not_asked_about(db):
+    save(db, "@flats_prague")
+    fail(db, "flats_prague")  # the joiner failed it for another reason, such as a ban
+    assert run(make_asker(db, FakeScreen()).ask_once()) == 0
