@@ -38,12 +38,22 @@ class Texts:
     confirm_hint: str
     confirmed: str
     chats_ask: str
-    chats_recent: str
+    chats_recent: str  # the chats message while no chat is picked but some are listed to tap
+    chats_empty: str  # the same without any
     chats_label: str
     chats_more: str
     not_found: str
     unreadable: str  # {chats}
     bot_needed: str
+    pick_prompt: str  # with the buttons that open Telegram's chat picker
+    pick_group: str  # button
+    pick_channel: str  # button
+    pick_private_channel: str  # {title}
+    pick_basic_group: str  # {title}
+    cancel_ask: str  # before Cancel drops a draft with chats picked
+    edit_cancel_ask: str  # {id}; the same while changing a subscription
+    cancel_yes: str
+    cancel_no: str
     # groups.py, not in answer to anything; {bot} is @username, {link} the t.me/c link, {title} the chat's
     bot_request: str  # {link}, {subs}, {bot}; one chat
     bot_request_many: str  # {chats}, {bot}; a block per chat: its link, then its subscriptions
@@ -148,23 +158,35 @@ EN = Texts(
     chats_ask=(
         "Which chats should I watch? Send @usernames, t.me links or folder links, several in one message if you like."
     ),
-    chats_recent=" Or tap chats from your earlier subscriptions.",
+    chats_recent="Tap a chat to pick it.",
+    chats_empty="No chats picked yet.",
     chats_label="Chats: ",
-    chats_more="Tap a chat to take it out, send more chats, or press Save.",
+    chats_more="Tap a chat to uncheck it or check it again, or send more chats. Save is under the message box.",
     not_found="I found no chats in that. Send @usernames or t.me links.",
     unreadable="I couldn't read {chats}.",
-    bot_needed=(
-        "A t.me/c/… link leads to a private chat I don't read yet. "
-        "Once you save, I'll send a button that adds me there."
+    bot_needed=("I don't read a private chat like this one yet. Once you save, I'll send a button that adds me there."),
+    pick_prompt="Or pick one of your own chats with the buttons below.",
+    pick_group="Pick a group",
+    pick_channel="Pick a channel",
+    pick_private_channel=(
+        '"{title}" is a private channel, and I can read one only through an invite link. Send me its invite link.'
     ),
+    pick_basic_group=(
+        '"{title}" is a basic group, and I can\'t read those. '
+        "Turn it into a supergroup in the group's settings, then pick it again."
+    ),
+    cancel_ask="Cancel? This subscription and its chats won't be saved.",
+    edit_cancel_ask="Cancel? Subscription #{id} stays as it was, and these changes are lost.",
+    cancel_yes="Yes, cancel",
+    cancel_no="No, go on",
     bot_request=(
-        "The chat from the link {link} is private, and I'm not in it, so I can't read it.\n\n"
+        "I can't get into {link} on my own, so I can't read it.\n\n"
         "Subscriptions with this chat:\n{subs}\n\n"
         "Tap the button and pick this chat to add me there. I'll read it from then on. "
         "If its members can't add bots, ask an admin to add {bot}."
     ),
     bot_request_many=(
-        "These chats are private, and I'm not in them, so I can't read them:\n\n{chats}\n\n"
+        "I can't get into these chats on my own, so I can't read them:\n\n{chats}\n\n"
         "Tap the button and pick one of them to add me there, then tap it again for each of the others. "
         "I'll read each chat from then on. If a chat's members can't add bots, ask an admin to add {bot}."
     ),
@@ -270,23 +292,36 @@ RU = Texts(
         "За какими чатами следить? Пришлите @username, ссылки t.me или ссылки на папки, "
         "можно несколько в одном сообщении."
     ),
-    chats_recent=" Или выберите чаты из прошлых подписок.",
+    chats_recent="Нажмите на чат, чтобы выбрать его.",
+    chats_empty="Чаты пока не выбраны.",
     chats_label="Чаты: ",
-    chats_more="Нажмите на чат, чтобы убрать его, пришлите ещё чаты или нажмите «Сохранить».",
+    chats_more="Нажмите на чат, чтобы снять или вернуть галочку, или пришлите ещё чаты. «Сохранить» под полем ввода.",
     not_found="Чатов здесь не нашлось. Пришлите @username или ссылки t.me.",
     unreadable="Не удалось разобрать: {chats}.",
-    bot_needed=(
-        "Ссылка вида t.me/c/… ведёт в закрытый чат, которого я пока не читаю. "
-        "После сохранения я пришлю кнопку, чтобы добавить меня туда."
+    bot_needed=("Такой закрытый чат я пока не читаю. После сохранения я пришлю кнопку, чтобы добавить меня туда."),
+    pick_prompt="Или выберите один из своих чатов кнопками ниже.",
+    pick_group="Выбрать группу",
+    pick_channel="Выбрать канал",
+    pick_private_channel=(
+        "«{title}» — закрытый канал, а читать такие я могу только по пригласительной ссылке. "
+        "Пришлите ссылку-приглашение."
     ),
+    pick_basic_group=(
+        "«{title}» — обычная группа, такие я читать не могу. "
+        "Превратите её в супергруппу в настройках группы и выберите снова."
+    ),
+    cancel_ask="Отменить? Подписка и выбранные чаты не сохранятся.",
+    edit_cancel_ask="Отменить? Подписка №{id} останется как была, изменения пропадут.",
+    cancel_yes="Да, отменить",
+    cancel_no="Нет, продолжить",
     bot_request=(
-        "Чат по ссылке {link} закрытый, и меня в нём нет, поэтому читать его я не могу.\n\n"
+        "Сам я в {link} попасть не могу, поэтому читать этот чат не могу.\n\n"
         "Подписки с этим чатом:\n{subs}\n\n"
         "Нажмите на кнопку и выберите этот чат, чтобы добавить меня туда. С этого момента я буду его читать. "
         "Если участникам нельзя добавлять ботов, попросите администратора добавить {bot}."
     ),
     bot_request_many=(
-        "Эти чаты закрытые, и меня в них нет, поэтому читать их я не могу:\n\n{chats}\n\n"
+        "Сам я в эти чаты попасть не могу, поэтому читать их не могу:\n\n{chats}\n\n"
         "Нажмите на кнопку и выберите один из них, чтобы добавить меня туда, затем повторите для остальных. "
         "С этого момента я буду читать каждый из них. Если участникам чата нельзя добавлять ботов, "
         "попросите администратора добавить {bot}."

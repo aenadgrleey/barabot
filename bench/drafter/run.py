@@ -116,7 +116,7 @@ _CYRILLIC = re.compile(r"[а-яёА-ЯЁіїєґІЇЄҐ]")
 _UKRAINIAN = re.compile(r"[іїєґІЇЄҐ]|(?<![а-яё])(що|чи|це|ти|як)(?![а-яё])", re.IGNORECASE)
 _LATIN = re.compile(r"[a-zA-Z]")
 _SERBIAN_LATIN = re.compile(r"[čćšžđČĆŠŽĐ]")
-MAX_SHORT_QUESTION = 200
+MAX_EXPLAINED_QUESTION = 400  # two or three sentences: why it cannot set up yet, what it needs, an example
 # A price, a size or a limit; model numbers such as "iPhone 15" are part of the item and allowed.
 _CONSTRAINT = re.compile(r"€|\$|евро|\beur|дин|rsd|kč|\b(до|от|up to|under)\s+\d|м²", re.IGNORECASE)
 
@@ -157,8 +157,8 @@ def check(case: Case, answer: Proposal | Question | str) -> list[str]:
         found, wanted = language(answer.text), case.question_lang or language(case.message)
         if not same_language(found, wanted):
             problems.append(f"question in {found}, wanted {wanted}")
-        if len(answer.text) > MAX_SHORT_QUESTION or "?" not in answer.text:
-            problems.append("not one short question")
+        if len(answer.text) > MAX_EXPLAINED_QUESTION or "?" not in answer.text:
+            problems.append("not a question of two or three sentences")
         return problems
     if isinstance(answer, Question):
         return ["question instead of a proposal"]

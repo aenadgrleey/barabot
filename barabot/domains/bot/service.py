@@ -45,18 +45,48 @@ from telethon.tl.types import (
     BotCommandScopeDefault,
     BotCommandScopePeer,
     BotMenuButton,
+    ButtonTypeDefault,
+    InlineButtonTypeCallback,
+    InlineButtonTypeUrl,
     InlineButtonTypeWebView,
+    InputButtonTypeRequestPeer,
     InputUserEmpty,
+    KeyboardButton,
+    KeyboardButtonRow,
+    KeyboardButtonStyle,
     KeyboardInlineButton,
     KeyboardInlineButtonRow,
+    MessageActionRequestedPeerSentMe,
+    MessageService,
+    PeerChannel,
+    PeerChat,
+    PeerUser,
     ReplyInlineMarkup,
+    ReplyKeyboardMarkup,
+    RequestedPeerChannel,
+    RequestedPeerChat,
+    RequestPeerTypeBroadcast,
+    RequestPeerTypeChat,
+    UpdateNewMessage,
 )
 
 from barabot.api import BarabotApi
 from barabot.core.config import Config
 from barabot.core.events import arecord
 from barabot.domains.bot import language, reach
-from barabot.domains.bot.addsub import PREFIX, AddSubFlow, Callback, Keyboard, Link, WebApp
+from barabot.domains.bot.addsub import (
+    PICK_CHANNEL,
+    PICK_GROUP,
+    PREFIX,
+    AddSubFlow,
+    Callback,
+    Keyboard,
+    Link,
+    Picked,
+    PickerLabels,
+    Style,
+    WebApp,
+)
 from barabot.domains.bot.client import TelethonSender
 from barabot.domains.bot.drafter import Drafter
 from barabot.domains.bot.language import LANGS, Lang
@@ -98,16 +128,88 @@ def markup(keyboard: Keyboard | None) -> ReplyInlineMarkup | None:
     return ReplyInlineMarkup([KeyboardInlineButtonRow([_button(button) for button in row]) for row in keyboard])
 
 
-def _button(button: Callback | WebApp | Link):
+def style(colour: Style | None) -> KeyboardButtonStyle | None:
+    if colour is None:
+        return None
+    return KeyboardButtonStyle(
+        bg_primary=colour == "primary" or None,
+        bg_success=colour == "success" or None,
+        bg_danger=colour == "danger" or None,
+    )
+
+
+def _button(button: Callback | WebApp | Link) -> KeyboardInlineButton:
     if isinstance(button, Callback):
-        return Button.inline(button.text, button.data.encode())
+        return KeyboardInlineButton(button.text, InlineButtonTypeCallback(button.data.encode()), style(button.style))
     if isinstance(button, Link):
-        return Button.url(button.text, button.url)
+        return KeyboardInlineButton(button.text, InlineButtonTypeUrl(button.url), style(button.style))
     return KeyboardInlineButton(button.text, InlineButtonTypeWebView(button.url))
 
 
+MAX_PICKS = 10  # chats one tap of a picker button can bring
+
+
+def picker(labels: PickerLabels) -> ReplyKeyboardMarkup:
+    """Two keyboard buttons that open Telegram's chat picker, which lists the user's own groups or channels,
+    then a green Save and a Cancel, which send their labels as messages."""
+
+    def button(label: str, button_id: int, peer_type) -> KeyboardButton:
+        return KeyboardButton(
+            label,
+            InputButtonTypeRequestPeer(button_id, peer_type, MAX_PICKS, name_requested=True, username_requested=True),
+        )
+
+    return ReplyKeyboardMarkup(
+        [
+            KeyboardButtonRow(
+                [
+                    button(labels.group, PICK_GROUP, RequestPeerTypeChat()),
+                    button(labels.channel, PICK_CHANNEL, RequestPeerTypeBroadcast()),
+                ]
+            ),
+            KeyboardButtonRow(
+                [
+                    KeyboardButton(labels.save, ButtonTypeDefault(), style("success")),
+                    KeyboardButton(labels.cancel, ButtonTypeDefault()),
+                ]
+            ),
+        ],
+        resize=True,
+        persistent=True,
+    )
+
+
+def picked(action: MessageActionRequestedPeerSentMe) -> list[Picked]:
+    """The chats of a picker answer; a user or anything else the picker could return is left out."""
+    chats: list[Picked] = []
+    for peer in action.peers:
+        broadcast = action.button_id == PICK_CHANNEL
+        if isinstance(peer, RequestedPeerChannel):
+            chat_id = utils.get_peer_id(PeerChannel(peer.channel_id))
+            chats.append(Picked(chat_id, peer.title, peer.username, broadcast))
+        elif isinstance(peer, RequestedPeerChat):
+            chat_id = utils.get_peer_id(PeerChat(peer.chat_id))
+            chats.append(Picked(chat_id, peer.title, None, broadcast, basic_group=True))
+    return chats
+
+
+def picker_answer(update: object) -> tuple[int, MessageActionRequestedPeerSentMe] | None:
+    """The user and the action of a picker answer in a private chat; None for any other update."""
+    if not isinstance(update, UpdateNewMessage):
+        return None
+    message = update.message
+    if (
+        not isinstance(message, MessageService)
+        or message.out
+        or not isinstance(message.peer_id, PeerUser)
+        or not isinstance(message.action, MessageActionRequestedPeerSentMe)
+    ):
+        return None
+    return message.peer_id.user_id, message.action
+
+
 class TelethonScreen:
-    """`Screen` over the bot's client: plain text, inline buttons."""
+    """`Screen` over the bot's client: plain text, inline buttons, and the chat picker."""
 
     def __init__(self, bot: TelethonSender) -> None:
         self._client = bot.client
@@ -122,6 +224,32 @@ class TelethonScreen:
         await self._client.edit_message(
             user_id, message_id, text, parse_mode=None, link_preview=False, buttons=markup(keyboard)
         )
+
+    async def show_picker(self, user_id: int, text: str, labels: PickerLabels) -> None:
+        """Telegram puts one markup on a message, and a message with a reply keyboard cannot be edited to carry
+        inline buttons (MESSAGE_ID_INVALID), so the reply keyboard has a message of its own."""
+        await self._client.send_message(
+            user_id,
+            text,
+            parse_mode=None,
+            link_preview=False,
+            buttons=picker(labels),
+        )
+
+    async def hide_picker(self, user_id: int) -> None:
+        """Telegram removes a reply keyboard only with a message; this one goes at once."""
+        try:
+            message = await self._client.send_message(user_id, "…", buttons=Button.clear())
+            await self._client.delete_messages(user_id, [message.id])
+        except Exception as exc:
+            log.debug("Could not hide the chat picker of user %d: %s", user_id, exc)
+
+    async def delete(self, user_id: int, message_id: int) -> None:
+        try:
+            await self._client.delete_messages(user_id, [message_id])
+        except Exception as exc:
+            log.debug("Could not delete message %d of user %d: %s", message_id, user_id, exc)
+            await self.clear_keyboard(user_id, message_id)
 
     async def clear_keyboard(self, user_id: int, message_id: int) -> None:
         try:
@@ -144,6 +272,8 @@ class BotService:
         token = self.cfg.bot_token_path.read_text(encoding="utf-8").strip()
         await self.client.start(bot_token=token)  # pyright: ignore[reportGeneralTypeIssues]  # a coroutine inside a running loop
         self.client.add_event_handler(self._on_message, events.NewMessage(incoming=True, func=lambda e: e.is_private))
+        # NewMessage drops every service message, and a picker answer is one, so it comes as a raw update.
+        self.client.add_event_handler(self._on_picked, events.Raw(UpdateNewMessage))
         self.client.add_event_handler(
             self._on_button, events.CallbackQuery(data=re.compile(re.escape(PREFIX.encode()) + b".*"))
         )
@@ -195,6 +325,18 @@ class BotService:
             await self.handle(user_id, text, getattr(sender, "lang_code", None))
         except Exception:
             log.exception("Could not handle a message from user %d", user_id)
+
+    async def _on_picked(self, update: UpdateNewMessage) -> None:
+        """The user chose chats with a picker button: Telegram sends them as a service message."""
+        answer = picker_answer(update)
+        if answer is None:
+            return
+        user_id, action = answer
+        try:
+            await self._record(user_id, "bot.picked", chats=len(action.peers))
+            await self.addsub.on_picked(user_id, picked(action))
+        except Exception:
+            log.exception("Could not handle the chats picked by user %d", user_id)
 
     async def handle(self, user_id: int, text: str, lang_code: str | None = None) -> None:
         """One private message. `lang_code` is the user's Telegram language, when Telegram sent it."""

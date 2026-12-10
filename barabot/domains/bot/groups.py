@@ -7,7 +7,8 @@ to its admins, so the bot asks the subscriber, who knows the chat and its
 rules, and joins nothing on its own.
 
 `GroupAsker` finds, every round, the active subscriptions with a failed
-chat named by ID that it has not asked about, and sends each owner one
+chat that it has not asked about, one named by ID or one the joiner left to
+the bot (needs_bot, see barabot/domains/scraper/route.py), and sends each owner one
 message for all such chats, each with the owner's subscriptions naming it.
 A subscription saved later with a chat the owner was already asked about
 joins that request quietly: the chat's line in it stays as it was, and the
@@ -56,7 +57,7 @@ from typing import Any, Literal
 from telethon import errors, events, functions, types, utils
 
 from barabot.core import events as recorded
-from barabot.core.chats import READ_SQL
+from barabot.core.chats import READ_SQL, ref_from_row
 from barabot.core.db import connect, transaction
 from barabot.domains.bot import language, reach
 from barabot.domains.bot.addsub import Link, Screen
@@ -129,6 +130,7 @@ class Asked:
     chat_id: int  # the marked Telegram ID the subscriptions name
     subs: tuple[Sub, ...]
     message_id: int | None = None  # the earlier request that covers the chat already; None for a new one
+    label: str = ""  # how the request names the chat, as the user wrote it; empty means the t.me/c link
 
 
 @dataclass(frozen=True)
@@ -221,13 +223,13 @@ class GroupAsker:
         conn = connect(self._db_path)
         try:
             rows = conn.execute(
-                "SELECT s.id, s.query, s.user_id, c.id AS chat, c.value, e.message_id AS earlier, "
+                "SELECT s.id, s.query, s.user_id, c.id AS chat, c.kind, c.value, c.chat_id, e.message_id AS earlier, "
                 "e.subscription_id IS NOT NULL AS asked FROM subscriptions s "
                 "JOIN subscription_chats sc ON sc.subscription_id = s.id JOIN chats c ON c.id = sc.chat "
                 "LEFT JOIN bot_asks e ON e.rowid = ("
                 "  SELECT a.rowid FROM bot_asks a JOIN subscriptions o ON o.id = a.subscription_id "
                 "  WHERE a.chat = c.id AND o.user_id = s.user_id AND o.active = 1 ORDER BY a.at DESC LIMIT 1) "
-                "WHERE s.active = 1 AND c.kind = 'id' AND c.status = 'failed' AND c.chat_id < ? "
+                "WHERE s.active = 1 AND (c.kind = 'id' OR c.needs_bot = 1) AND c.status = 'failed' AND c.chat_id < ? "
                 f"AND NOT EXISTS (SELECT 1 FROM chats r WHERE r.chat_id = c.chat_id AND r.status IN {READ_SQL}) "
                 "AND NOT EXISTS (SELECT 1 FROM bot_asks a WHERE a.subscription_id = s.id AND a.chat = c.id) "
                 f"{only}ORDER BY s.id, c.id",
@@ -239,9 +241,10 @@ class GroupAsker:
         for row in rows:
             by_chat = owners.setdefault(row["user_id"], {})
             earlier = row["earlier"] if row["asked"] else None
-            current = by_chat.get(row["chat"]) or Asked(row["chat"], int(row["value"]), (), earlier)
+            label = "" if row["kind"] == "id" else str(ref_from_row(row["kind"], row["value"]))
+            current = by_chat.get(row["chat"]) or Asked(row["chat"], row["chat_id"], (), earlier, label)
             by_chat[row["chat"]] = Asked(
-                current.chat, current.chat_id, (*current.subs, Sub(row["id"], row["query"])), earlier
+                current.chat, current.chat_id, (*current.subs, Sub(row["id"], row["query"])), earlier, label
             )
         asked = {(row["user_id"], row["chat"]) for row in rows if row["asked"]}
         return [
@@ -275,6 +278,10 @@ class GroupAsker:
             conn.close()
 
 
+def named(asked: Asked) -> str:
+    return asked.label or chat_link(asked.chat_id)
+
+
 async def send_request(
     db_path: Path, screen: Screen, bot_link: str, user_id: int, chats: Sequence[Asked]
 ) -> int | None:
@@ -285,9 +292,9 @@ async def send_request(
     t = await _texts(db_path, user_id)
     bot = handle(bot_link)
     if len(chats) == 1:
-        text = t.bot_request.format(link=chat_link(chats[0].chat_id), subs=listed(chats[0].subs, t), bot=bot)
+        text = t.bot_request.format(link=named(chats[0]), subs=listed(chats[0].subs, t), bot=bot)
     else:
-        blocks = "\n\n".join(f"{chat_link(asked.chat_id)}\n{listed(asked.subs, t)}" for asked in chats)
+        blocks = "\n\n".join(f"{named(asked)}\n{listed(asked.subs, t)}" for asked in chats)
         text = t.bot_request_many.format(chats=blocks, bot=bot)
     return await _send(db_path, screen, bot_link, user_id, text, t)
 

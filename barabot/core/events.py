@@ -64,6 +64,7 @@ EVENTS: dict[str, str] = {
         "A command. props: command (start, addsub, editsub, removesub, mcp, lang or other), "
         "arg (text came after it), payload (only on a start deep link: addsub, editsub or other)"
     ),
+    "bot.picked": "The user chose chats with the chat picker's buttons. props: chats (how many came)",
     "bot.text": "A message that is not a command and no draft takes; the bot answers with the /addsub hint",
     "bot.stale_button": "A tap on a button that no longer acts. props: flow (addsub or removesub)",
     "bot.blocked": "The bot could not write to the user: they blocked it or never pressed Start",
@@ -78,9 +79,10 @@ EVENTS: dict[str, str] = {
     "draft.chats_sent": (
         "A message while picking chats. props: found (chats taken), "
         "unreadable (candidates that are not chats), bot_needed (t.me/c links and IDs of chats "
-        "barabot does not read yet, taken with a note that the bot will ask to be added), chats (picked after it)"
+        "barabot does not read yet, taken with a note that the bot will ask to be added), chats (picked after it), "
+        "source (text: typed or pasted, picker: chosen with the chat picker)"
     ),
-    "draft.chat_tapped": "A tap on a chat button. props: picked (true: added a recent chat, false: took one out)",
+    "draft.chat_tapped": "A tap on a chat button. props: picked (true: checked a chat, false: unchecked one)",
     "draft.cancelled": "Cancel on a draft. props: stage (describe, proposed or chats)",
     "draft.saved": "Save stored the draft, after the API recorded subscription.*. props: chats",
     # The bot in group chats, see barabot/domains/bot/groups.py.
