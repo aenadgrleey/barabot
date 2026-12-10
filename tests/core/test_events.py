@@ -101,3 +101,27 @@ def test_block_and_unblock_are_recorded_once_per_change(db):
     reach.mark_reachable(db, USER)
     reach.mark_reachable(db, USER)  # another delivered message
     assert names(db) == ["bot.blocked", "bot.unblocked"]
+
+
+def test_every_event_name_in_the_code_is_in_the_catalog():
+    """An unknown name raises at the moment it is recorded, so a typo or a missing entry breaks that path live."""
+    import ast
+    from pathlib import Path
+
+    import barabot
+
+    recorders = {"record", "arecord", "insert", "_record", "_event"}
+
+    def called(node: ast.Call) -> str:
+        return getattr(node.func, "attr", None) or getattr(node.func, "id", "")
+
+    used = {
+        arg.value
+        for path in Path(barabot.__file__).parent.rglob("*.py")
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+        if isinstance(node, ast.Call) and called(node) in recorders
+        for arg in node.args
+        if isinstance(arg, ast.Constant) and isinstance(arg.value, str) and re.fullmatch(r"[a-z_]+\.[a-z_]+", arg.value)
+    }
+    assert "bot.picked" in used  # the scan sees the call sites
+    assert used - set(events.EVENTS) == set()
