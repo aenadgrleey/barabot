@@ -125,16 +125,20 @@ def test_follows_edits_and_deletes_and_ignores_what_is_unchanged(stage, prod) ->
     assert scheduled.calls[2:] == [(ListingKey(FLATS, False, 1), 2), (ListingKey(FLATS, False, 2), 2)]
 
 
-def test_a_chat_joined_later_is_read_from_when_it_was_joined(stage, prod) -> None:
+def test_a_chat_joined_later_is_read_from_backfill_hours_back_and_marked_read(stage, prod) -> None:
     scraper, _ = mirror(stage, prod)
     asyncio.run(scraper.run_once(NOW))
     put_message(prod, FLATS, 1, hours_ago=2, text="before the join")
     put_message(prod, FLATS, 2, hours_ago=-0.001, text="after the join")
+    put_message(prod, FLATS, 3, hours_ago=8, text="older than the backfill")
     put_chat(stage.db_path, "id", str(FLATS), "joined_scraper", FLATS)
 
     asyncio.run(scraper.run_once(NOW + timedelta(seconds=10)))
 
-    assert stage_messages(stage) == {2: ("after the join", 0)}
+    assert stage_messages(stage) == {1: ("before the join", 0), 2: ("after the join", 0)}
+    conn = connect(stage.db_path)
+    assert conn.execute("SELECT history_at FROM chats WHERE chat_id = ?", (FLATS,)).fetchone()[0] is not None
+    conn.close()
 
 
 def test_copies_photo_files_and_drops_the_file_prod_never_got(stage, prod) -> None:

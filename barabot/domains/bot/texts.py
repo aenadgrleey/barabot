@@ -102,6 +102,43 @@ class Texts:
     # mcp/server.py, sent once the user connects their AI assistant
     connected: str
 
+    # preview.py: /preview, /why and the steps a thinking draft shows while they work
+    preview_ask: str
+    preview_refused: str  # {error}
+    preview_title: str  # {id}, {hours}
+    preview_chats: str
+    chat_full: str  # {chat}, {since}
+    chat_pulling: str  # {chat}
+    chat_bot: str  # {chat}, {since}
+    chat_joining: str  # {chat}
+    chat_none: str  # {chat}
+    preview_checked: str  # {checked}, {matched}
+    preview_capped: str  # {checked}, {available}, {matched}
+    preview_item: str  # {n}, {snippet}, {author_p}, {p_fits}
+    preview_more: str  # {count}
+    preview_failed_posts: str  # {count}
+    preview_budget: str
+    preview_later: str
+    preview_error: str
+    preview_ready: str  # {query}, {matched}, {checked}; to an MCP user whose assistant stopped waiting
+    step_subscription: str
+    step_collecting: str
+    step_waiting: str  # {chats}
+    step_checking: str  # {checked}, {total}
+    step_post: str
+    step_matches: str
+    why_ask: str
+    why_unknown: str
+    why_title: str
+    why_gone: str  # the listing message's version was checked on no subscription the user still has
+    why_matched: str  # {id}, {author}, {author_p}, {query}, {p_fits}, {author_min}, {fits_min}
+    why_author_low: str  # {id}, {author}, {author_p}, {author_min}
+    why_not_fits: str  # {id}, {query}
+    why_unclear: str  # {id}, {query}
+    why_unsure: str  # {id}, {query}, {p_fits}, {fits_min}
+    why_photos: str
+    why_old_wording: str
+
 
 # /lang buttons name each language in itself.
 LANGUAGE_NAMES: dict[Lang, str] = {"en": "English", "ru": "Русский"}
@@ -111,6 +148,8 @@ EN = Texts(
     commands=(
         ("addsub", "Describe what to look for"),
         ("removesub", "Remove a subscription"),
+        ("preview", "See what a subscription would have found"),
+        ("why", "Reply to a listing: why it was sent"),
         ("mcp", "Manage subscriptions from your AI assistant"),
         ("lang", "Switch the language"),
     ),
@@ -122,6 +161,8 @@ EN = Texts(
         "A description is saved as a subscription. While it exists, new matching listings arrive in this chat.\n\n"
         "/addsub adds a subscription; the description can go right after it: /addsub buy a used road bike.\n"
         "/removesub removes one; add a word from it to find it, like /removesub bike.\n"
+        "/preview 3 shows what subscription #3 would have found in the last day; /preview 3 48 looks back 48 hours.\n"
+        "/why, sent as a reply to a listing, tells which subscription it matched and how sure I was.\n"
         "/mcp connects your AI assistant, so you can manage subscriptions by talking to it.\n"
         "/lang switches the language.\n\n"
         "The Subscriptions button opens the ones you have."
@@ -236,6 +277,50 @@ EN = Texts(
         "Barabot is connected to your assistant. Tell it in your own words what you are looking for "
         "and it will set up a subscription. Matching listings will arrive in this chat."
     ),
+    preview_ask=(
+        "Which subscription? Send /preview with its number, like /preview 3. "
+        "Add hours to look further back: /preview 3 48."
+    ),
+    preview_refused="I can't preview that: {error}",
+    preview_title="Preview of #{id}, last {hours} h",
+    preview_chats="Chats:",
+    chat_full="• {chat}: read, posts since {since}",
+    chat_pulling="• {chat}: just joined, still reading its recent posts",
+    chat_bot="• {chat}: read by the bot, posts since {since} only",
+    chat_joining="• {chat}: not joined yet, no posts",
+    chat_none="• {chat}: I can't read it",
+    preview_checked="Checked {checked} posts, {matched} would have matched.",
+    preview_capped="Checked the newest {checked} of {available} posts, {matched} would have matched.",
+    preview_item="{n}. {snippet}\nauthor {author_p:.2f}, fits {p_fits:.2f}",
+    preview_more="…and {count} more.",
+    preview_failed_posts="{count} posts went unchecked: the model did not answer.",
+    preview_budget="The spend limit was reached, so the rest went unchecked.",
+    preview_later="Some chats aren't ready yet. I'll send the preview here when it's done.",
+    preview_error="The preview failed. Please try again later.",
+    preview_ready=(
+        'The preview of "{query}" is ready: {matched} of {checked} posts would have matched. '
+        "Ask your assistant to show it."
+    ),
+    step_subscription="Finding the subscription",
+    step_collecting="Collecting recent posts",
+    step_waiting="Waiting until I can read {chats}",
+    step_checking="Checking {checked} of {total} posts",
+    step_post="Finding the post",
+    step_matches="Finding which subscription matched",
+    why_ask="Reply to a listing I sent with /why, and I'll tell you which subscription it matched.",
+    why_unknown="That isn't a listing I sent. Reply to one of them with /why.",
+    why_title="How I checked this post:",
+    why_gone="None of your subscriptions that checked this post is still there.",
+    why_matched=(
+        '#{id} matched: the author looks like "{author}" ({author_p:.2f}, needs {author_min:.2f}) '
+        'and the post fits "{query}" ({p_fits:.2f}, needs {fits_min:.2f}).'
+    ),
+    why_author_low='#{id} did not match: the author doesn\'t look like "{author}" ({author_p:.2f}, needs {author_min:.2f}).',
+    why_not_fits='#{id} did not match: the post doesn\'t fit "{query}".',
+    why_unclear='#{id} did not match: the post doesn\'t say enough to tell whether it fits "{query}".',
+    why_unsure='#{id} did not match: it fits "{query}" only {p_fits:.2f}, and needs {fits_min:.2f}.',
+    why_photos=" I looked at the photos too.",
+    why_old_wording=" That was an earlier wording of the subscription.",
 )
 
 # Gender-neutral wording on purpose: the bot has no gender, so no "нашёл" or "оставил".
@@ -244,6 +329,8 @@ RU = Texts(
     commands=(
         ("addsub", "Описать, что искать"),
         ("removesub", "Удалить подписку"),
+        ("preview", "Что подписка нашла бы за последнее время"),
+        ("why", "Ответом на объявление: почему оно пришло"),
         ("mcp", "Управлять подписками через ИИ-ассистента"),
         ("lang", "Сменить язык"),
     ),
@@ -255,6 +342,8 @@ RU = Texts(
         "Описание сохраняется как подписка. Пока она есть, новые подходящие объявления приходят в этот чат.\n\n"
         "/addsub добавляет подписку; описание можно написать сразу: /addsub куплю б/у шоссейный велосипед.\n"
         "/removesub удаляет подписку; чтобы найти её, добавьте слово из неё, например /removesub велосипед.\n"
+        "/preview 3 показывает, что подписка №3 нашла бы за последние сутки; /preview 3 48 — за 48 часов.\n"
+        "/why ответом на объявление объясняет, под какую подписку оно подошло и насколько уверенно.\n"
         "/mcp подключает ИИ-ассистента, чтобы управлять подписками в разговоре с ним.\n"
         "/lang переключает язык.\n\n"
         "Кнопка «Подписки» открывает ваши подписки."
@@ -372,6 +461,50 @@ RU = Texts(
         "Barabot подключён к вашему ассистенту. Расскажите ему своими словами, что ищете, "
         "и он настроит подписку. Подходящие объявления будут приходить в этот чат."
     ),
+    preview_ask=(
+        "Какую подписку? Отправьте /preview с её номером, например /preview 3. "
+        "Чтобы заглянуть дальше в прошлое, добавьте часы: /preview 3 48."
+    ),
+    preview_refused="Не получается показать: {error}",
+    preview_title="Что нашла бы подписка №{id} за {hours} ч",
+    preview_chats="Чаты:",
+    chat_full="• {chat}: читаю, объявления с {since}",
+    chat_pulling="• {chat}: чат только что добавлен, читаю его недавние объявления",
+    chat_bot="• {chat}: читает бот, объявления только с {since}",
+    chat_joining="• {chat}: ещё не в чате, объявлений нет",
+    chat_none="• {chat}: читать не могу",
+    preview_checked="Проверено объявлений: {checked}, подошло бы: {matched}.",
+    preview_capped="Проверены {checked} самых новых из {available}, подошло бы: {matched}.",
+    preview_item="{n}. {snippet}\nавтор {author_p:.2f}, подходит {p_fits:.2f}",
+    preview_more="…и ещё {count}.",
+    preview_failed_posts="Не проверено объявлений: {count}, модель не ответила.",
+    preview_budget="Лимит расходов исчерпан, остальное не проверено.",
+    preview_later="Некоторые чаты ещё не готовы. Пришлю результат сюда, когда он будет готов.",
+    preview_error="Не получилось. Попробуйте позже.",
+    preview_ready=(
+        "Проверка подписки «{query}» готова: подошло бы {matched} из {checked} объявлений. "
+        "Попросите ассистента показать результат."
+    ),
+    step_subscription="Ищу подписку",
+    step_collecting="Собираю недавние объявления",
+    step_waiting="Жду, пока смогу читать {chats}",
+    step_checking="Проверяю объявления: {checked} из {total}",
+    step_post="Ищу объявление",
+    step_matches="Ищу, под какую подписку оно подошло",
+    why_ask="Ответьте командой /why на объявление от меня, и я расскажу, под какую подписку оно подошло.",
+    why_unknown="Это не объявление от меня. Ответьте командой /why на одно из них.",
+    why_title="Как проверялось это объявление:",
+    why_gone="Подписок, которые проверяли это объявление, у вас больше нет.",
+    why_matched=(
+        "№{id} подошла: автор похож на «{author}» ({author_p:.2f}, нужно {author_min:.2f}), "
+        "и объявление подходит под «{query}» ({p_fits:.2f}, нужно {fits_min:.2f})."
+    ),
+    why_author_low="№{id} не подошла: автор не похож на «{author}» ({author_p:.2f}, нужно {author_min:.2f}).",
+    why_not_fits="№{id} не подошла: объявление не подходит под «{query}».",
+    why_unclear="№{id} не подошла: по объявлению не понять, подходит ли оно под «{query}».",
+    why_unsure="№{id} не подошла: подходит под «{query}» только на {p_fits:.2f}, нужно {fits_min:.2f}.",
+    why_photos=" Фото тоже учитывались.",
+    why_old_wording=" Это была прежняя формулировка подписки.",
 )
 
 _TEXTS: dict[Lang, Texts] = {"en": EN, "ru": RU}

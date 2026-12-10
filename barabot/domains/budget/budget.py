@@ -19,6 +19,10 @@ counts the ledger. Before a request the decider calls `check_limit()`;
 once the spend reaches the limit it raises BudgetExhausted and processing
 stops asking until the limit is raised.
 
+A preview, a user's subscription texts replayed over recent listings, is
+paid for by that user whole, under the `preview` source; it still counts
+toward its decider's limit.
+
 Drafting a subscription has no limit here. The model's provider reports
 the cost of each request, about $0.0002, and it is charged to the user as is.
 
@@ -38,7 +42,7 @@ from typing import NamedTuple
 from barabot.core.db import connect, transaction
 from barabot.core.logs import notice
 from barabot.domains.budget import ledger
-from barabot.domains.budget.ledger import DECIDERS, DRAFT, NANO_PER_USD
+from barabot.domains.budget.ledger import DECIDERS, DRAFT, NANO_PER_USD, PREVIEW
 
 log = logging.getLogger(__name__)
 
@@ -82,6 +86,7 @@ class Charge:
     subscription_id: int | None
     nano_usd: int
     requests: int  # paid requests that carried a share for this subscription
+    source: str | None = None  # for a user's spend outside any subscription: draft or preview
 
 
 @dataclass(frozen=True)
@@ -126,8 +131,8 @@ class Budget:
         return round(input_tokens * self._prices[source] * NANO_PER_USD / 1_000_000)
 
     def spent_usd(self) -> float:
-        """What the active decider has spent, all time; the limit counts this."""
-        return ledger.to_usd(self.total_nano(self._active))
+        """What the active decider has spent, all time, previews included; the limit counts this."""
+        return ledger.to_usd(self.decider_nano(self._active))
 
     def check_limit(self) -> None:
         """Raise BudgetExhausted once the active decider's spend has reached the limit."""
@@ -156,21 +161,29 @@ class Budget:
         photos: int,
         input_tokens: int,
         output_tokens: int,
+        preview_user: int | None = None,
     ) -> None:
-        """Log one decider request and charge it to the subscriptions it checked, in one transaction."""
+        """Log one decider request and charge it, in one transaction.
+
+        It is charged to the subscriptions it checked, or with `preview_user` to that user alone,
+        under the preview source.
+        """
         cost = self.cost_nano(source, input_tokens)
         conn = connect(self._db_path)
         try:
             with transaction(conn):
-                before = ledger.total(conn, source)
+                before = ledger.decider_total(conn, source)
                 request_id = conn.execute(
                     "INSERT INTO jev_usage (source, round, questions, photos, input_tokens, output_tokens) "
                     "VALUES (?, ?, ?, ?, ?, ?) RETURNING id",
                     (source, round, questions, photos, input_tokens, output_tokens),
                 ).fetchone()["id"]
-                ledger.charge(
-                    conn, source=source, request_id=request_id, nano_usd=cost, subscription_ids=subscription_ids
-                )
+                if preview_user is None:
+                    ledger.charge(
+                        conn, source=source, request_id=request_id, nano_usd=cost, subscription_ids=subscription_ids
+                    )
+                else:
+                    ledger.charge_user(conn, source=PREVIEW, request_id=request_id, nano_usd=cost, user_id=preview_user)
         finally:
             conn.close()
         if self._limit and source == self._active:
@@ -217,7 +230,8 @@ class Budget:
             with transaction(conn):
                 rows = conn.execute(
                     "SELECT id, at, source, input_tokens FROM jev_usage u WHERE NOT EXISTS "
-                    "(SELECT 1 FROM spend s WHERE s.source = u.source AND s.request_id = u.id)"
+                    "(SELECT 1 FROM spend s WHERE s.source IN (u.source, ?) AND s.request_id = u.id)",
+                    (PREVIEW,),
                 ).fetchall()
                 conn.executemany(
                     "INSERT INTO spend (at, source, request_id, nano_usd) VALUES (?, ?, ?, ?)",
@@ -233,8 +247,14 @@ class Budget:
     async def check_limit_async(self) -> None:
         await asyncio.to_thread(self.check_limit)
 
-    async def record_request_async(self, *, source: str, subscription_ids: Sequence[int], **usage: int) -> None:
-        await asyncio.to_thread(lambda: self.record_request(source=source, subscription_ids=subscription_ids, **usage))
+    async def record_request_async(
+        self, *, source: str, subscription_ids: Sequence[int], preview_user: int | None = None, **usage: int
+    ) -> None:
+        await asyncio.to_thread(
+            lambda: self.record_request(
+                source=source, subscription_ids=subscription_ids, preview_user=preview_user, **usage
+            )
+        )
 
     # Projections of the ledger
 
@@ -243,6 +263,14 @@ class Budget:
         conn = connect(self._db_path)
         try:
             return ledger.total(conn, source)
+        finally:
+            conn.close()
+
+    def decider_nano(self, decider: str) -> int:
+        """What one decider's requests cost, all time, whoever paid: subscriptions or previews."""
+        conn = connect(self._db_path)
+        try:
+            return ledger.decider_total(conn, decider)
         finally:
             conn.close()
 
@@ -295,11 +323,12 @@ class Budget:
                 "FROM jev_usage WHERE id > ? AND id <= ? GROUP BY source ORDER BY source",
                 (after.request_id, upto.request_id),
             ).fetchall()
+            # A preview's request is its decider's request too, so its cost counts there.
             nano = dict(
                 conn.execute(
-                    f"SELECT source, sum(nano_usd) FROM spend WHERE source IN ({marks}) "
-                    "AND request_id > ? AND request_id <= ? GROUP BY source",
-                    (*DECIDERS, after.request_id, upto.request_id),
+                    "SELECT u.source, sum(s.nano_usd) FROM spend s JOIN jev_usage u ON u.id = s.request_id "
+                    f"WHERE s.source IN ({marks}, ?) AND s.request_id > ? AND s.request_id <= ? GROUP BY u.source",
+                    (*DECIDERS, PREVIEW, after.request_id, upto.request_id),
                 ).fetchall()
             )
         finally:
@@ -320,15 +349,18 @@ class Budget:
         """What the ledger charged after `after` and up to `upto`, per user and subscription."""
         conn = connect(self._db_path)
         try:
+            # Spend outside any subscription is split by what it paid for: drafts and previews.
             rows = conn.execute(
-                "SELECT user_id, subscription_id, sum(nano_usd) AS nano, "
-                "count(DISTINCT source || ':' || request_id) AS requests FROM spend "
-                "WHERE id > ? AND id <= ? GROUP BY user_id, subscription_id",
+                "SELECT user_id, subscription_id, CASE WHEN subscription_id IS NULL THEN source END AS kind, "
+                "sum(nano_usd) AS nano, count(DISTINCT source || ':' || request_id) AS requests FROM spend "
+                "WHERE id > ? AND id <= ? GROUP BY user_id, subscription_id, kind",
                 (after.spend_id, upto.spend_id),
             ).fetchall()
         finally:
             conn.close()
-        return [Charge(row["user_id"], row["subscription_id"], row["nano"], row["requests"]) for row in rows]
+        return [
+            Charge(row["user_id"], row["subscription_id"], row["nano"], row["requests"], row["kind"]) for row in rows
+        ]
 
 
 def round_pct(part: float, whole: float) -> int:

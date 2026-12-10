@@ -33,6 +33,14 @@ message is sent or edited; see `language.py`.
 An edit does not notify the user in Telegram, so "unmatched" and "removed"
 are visible only to someone who opens the message.
 
+A listing posted before barabot joined its chat is never sent as a new
+message. Such a listing comes from the history the joiner reads right
+after a join (barabot/domains/scraper/joiner.py), for previews; backfill
+is the user's agent's preview, not a burst of old notifications. The join
+is the earliest `chats.joined_at` of the chat; a chat without one, such
+as one the bot reads, has no history to hold back. The startup backfill
+is unaffected: what arrived while barabot was down came after the join.
+
 Sending and recording share one step. Cancelling the listing run cancels
 its children between steps, so a message cannot be sent and then left
 unrecorded by a cancel; only a crash inside the step can send it twice.
@@ -57,7 +65,7 @@ from typing import Protocol
 from dbos import DBOS, DBOSConfiguredInstance, Queue, SetWorkflowID
 from dbos._error import DBOSMaxStepRetriesExceeded
 
-from barabot.core.chats import message_link
+from barabot.core.chats import READ_SQL, message_link
 from barabot.core.db import ListingKey, connect, transaction
 from barabot.domains.bot import language, reach
 from barabot.domains.bot.texts import Texts, texts
@@ -231,7 +239,7 @@ class Notifier(DBOSConfiguredInstance):
             ).fetchone()
             shown = Shown(row["version"], row["state"], row["bot_message_id"]) if row else None
             state = target(bool(listing["removed"]), bool(queries), version, shown)
-            if state is None:
+            if state is None or (shown is None and _before_join(conn, key)):
                 return None
             # A deleted post has nothing left to preview.
             link = None if state == REMOVED else _link(conn, key)
@@ -259,6 +267,17 @@ class Notifier(DBOSConfiguredInstance):
 def _is_latest(conn: sqlite3.Connection, key: ListingKey, version: int) -> bool:
     row = conn.execute("SELECT version FROM listings WHERE chat_id = ? AND album = ? AND ref = ?", key).fetchone()
     return row is not None and row["version"] == version
+
+
+def _before_join(conn: sqlite3.Connection, key: ListingKey) -> bool:
+    """Whether the listing was posted before barabot joined its chat: history, not news."""
+    row = conn.execute(
+        "SELECT datetime(min(m.date)) < (SELECT min(joined_at) FROM chats "
+        f"WHERE chat_id = ? AND status IN {READ_SQL}) FROM messages m "
+        "WHERE m.chat_id = ? AND m.listing_album = ? AND m.listing_ref = ?",
+        (key.chat_id, *key),
+    ).fetchone()
+    return bool(row and row[0])
 
 
 def _link(conn: sqlite3.Connection, key: ListingKey) -> str | None:

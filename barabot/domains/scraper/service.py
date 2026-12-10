@@ -4,6 +4,11 @@ Live NewMessage, MessageEdited and MessageDeleted events and the startup
 backfill all go through `MessageIngest`. Photos are downloaded before
 ingest, outside its lock, so processing can show them to Jev.
 
+`HistoryPuller` reads a chat's last BACKFILL_HOURS. The startup backfill
+runs it over every chat the scraper reads, and the joiner runs the same
+instance right after it joins a chat, so a new chat has recent listings
+for previews at once; `chats.history_at` records that it did.
+
 The scraper reads every chat the `chats` table marks joined_scraper,
 which is every chat a subscription named and the joiner joined. It asks the database for each event, so a chat that `JoinerService`
 joins is read from its next message on, with no state shared between them.
@@ -25,13 +30,64 @@ from telethon.tl.patched import Message
 
 from barabot.core.chats import READ_SQL
 from barabot.core.config import Config
-from barabot.core.db import connect
+from barabot.core.db import connect, transaction
 from barabot.core.setup_hints import SCRAPER_COMMAND, has_local_scraper_authorization
 from barabot.domains.scraper.ingest import MessageIngest
 from barabot.domains.scraper.model.event import DeletedMessages, SeenMessage
 from barabot.domains.scraper.photos import PhotoDownloader
 
 log = logging.getLogger(__name__)
+
+
+class HistoryPuller:
+    """Read a chat's messages of the last BACKFILL_HOURS into `MessageIngest`, newest first.
+
+    Deletes from before the pull are not seen: iter_messages simply does
+    not return those messages. Ingesting a message that is stored already
+    only re-touches its listing, which the processor skips when nothing changed.
+    """
+
+    def __init__(
+        self, cfg: Config, client: TelegramClient, ingest: MessageIngest, photos: PhotoDownloader | None
+    ) -> None:
+        self._cfg = cfg
+        self._client = client
+        self._ingest = ingest
+        self._photos = photos
+
+    async def pull(self, chat_id: int) -> int:
+        """How many messages it read. A failure is logged and leaves `history_at` as it was."""
+        since = datetime.now(UTC) - timedelta(hours=self._cfg.backfill_hours)
+        count = 0
+        try:
+            async for msg in self._client.iter_messages(chat_id):
+                if msg.date < since:
+                    break
+                seen = to_seen(msg)
+                if seen is not None:
+                    await self._ingest.save_message(await with_photo(self._photos, self._client, msg, seen))
+                    count += 1
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            log.exception("Reading the history of chat %s failed", chat_id)
+            return count
+        await asyncio.to_thread(mark_history, self._cfg.db_path, chat_id)
+        log.info("Read %d message(s) of the last %dh from chat %s", count, self._cfg.backfill_hours, chat_id)
+        return count
+
+
+def mark_history(db_path: Path, chat_id: int) -> None:
+    """Record that the chat's last BACKFILL_HOURS are stored; previews wait for it."""
+    conn = connect(db_path)
+    try:
+        with transaction(conn):
+            conn.execute(
+                f"UPDATE chats SET history_at = datetime('now') WHERE chat_id = ? AND status IN {READ_SQL}",
+                (chat_id,),
+            )
+    finally:
+        conn.close()
 
 
 class ScraperService:
@@ -43,6 +99,7 @@ class ScraperService:
         self.client = client
         self._photos = photos
         self._ingest = ingest
+        self.history = HistoryPuller(cfg, client, ingest, photos)
         self._backfill: asyncio.Task[None] | None = None
 
     async def start(self) -> None:
@@ -90,31 +147,12 @@ class ScraperService:
         return await with_photo(self._photos, self.client, msg, seen)
 
     async def _run_backfill(self) -> None:
-        """Re-touch recent messages so listings missed while down get processed.
-
-        Deletes that happened while the process was down are not seen:
-        iter_messages simply does not return those messages.
-        """
+        """Re-touch recent messages so listings missed while down get processed."""
         chats = await asyncio.to_thread(joined_chat_ids, self.cfg.db_path, scraper_only=True)
         if not chats:
             log.info("No chats to watch yet; the joiner joins them as subscriptions name them")
-        since = datetime.now(UTC) - timedelta(hours=self.cfg.backfill_hours)
         for chat_id in sorted(chats):
-            count = 0
-            try:
-                async for msg in self.client.iter_messages(chat_id):
-                    if msg.date < since:
-                        break
-                    seen = to_seen(msg)
-                    if seen is not None:
-                        await self._ingest.save_message(await self._with_photo(msg, seen))
-                        count += 1
-            except asyncio.CancelledError:
-                raise
-            except Exception:
-                log.exception("Backfill failed for chat %s", chat_id)
-                continue
-            log.info("Backfilled %d message(s) from chat %s", count, chat_id)
+            await self.history.pull(chat_id)
 
 
 async def with_photo(photos: PhotoDownloader | None, client: TelegramClient, msg, seen: SeenMessage) -> SeenMessage:

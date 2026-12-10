@@ -54,8 +54,14 @@ class MockDecider:
     images = JEV_IMAGES  # unused: stage mirrors photos, and this decider never looks at them
 
     async def decide(
-        self, text: str, subscriptions: Sequence[Subscription], photos: Sequence[Path] = ()
+        self,
+        text: str,
+        subscriptions: Sequence[Subscription],
+        photos: Sequence[Path] = (),
+        *,
+        preview_user: int | None = None,
     ) -> list[Decision]:
+        """Free, so a preview costs its user nothing either."""
         return [_decision(s, fits(text, s.query)) for s in subscriptions]
 
     async def aclose(self) -> None:

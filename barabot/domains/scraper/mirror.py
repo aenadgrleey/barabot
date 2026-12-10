@@ -11,9 +11,10 @@ messages of the chats stage watches and hands each difference to
 `MessageIngest`, the same entry point the Telegram scraper uses: a message
 stage has not seen, a changed text or media, or a delete. Photos are
 copied from prod's media directory under the same file name. Like the
-Telegram backfill, chats watched at start are read from BACKFILL_HOURS
-back; a chat joined later is read from the moment it was joined. Edits are
-followed for EDIT_WINDOW.
+Telegram backfill and the joiner's history pull, every chat is read from
+BACKFILL_HOURS back the first round it is watched, whether it was watched
+at start or joined later, and then `chats.history_at` is set, which
+previews wait for. Edits are followed for EDIT_WINDOW.
 
 `MirrorJoiner` replaces the Telegram joiner. It resolves a subscription's
 chats against prod's `chats` table: a chat prod has joined is joined here
@@ -45,14 +46,13 @@ from barabot.core.db import connect
 from barabot.domains.scraper.ingest import MessageIngest
 from barabot.domains.scraper.joiner import ChatJoiner, Child, Details, Outcome
 from barabot.domains.scraper.model.event import DeletedMessages, SeenMessage
-from barabot.domains.scraper.service import joined_chat_ids
+from barabot.domains.scraper.service import joined_chat_ids, mark_history
 
 log = logging.getLogger(__name__)
 
 POLL_INTERVAL = 10.0  # seconds between rounds
 EDIT_WINDOW = timedelta(hours=24)  # how far back edits and deletes are followed
 RETRY_NOW = "-1 minutes"  # failed and requested chats are due again after a minute
-JOIN_MARGIN = timedelta(minutes=1)  # a chat joined after start is read from this long before the round that sees it
 
 # Prod's statuses that mean it reads a chat. 'joined' is how prod said it before the bot read chats:
 # stage and prod deploy one after the other, so for a minute prod may not have migrated yet.
@@ -118,7 +118,6 @@ class MirrorScraper:
         self._ingest = ingest
         self._interval = interval
         self._since: dict[int, datetime] = {}  # per chat: the oldest message date to copy
-        self._first_round = True
         self._task: asyncio.Task[None] | None = None
 
     async def start(self) -> None:
@@ -156,16 +155,18 @@ class MirrorScraper:
         """Copy what changed in prod since the last round; return how many events were ingested."""
         now = now or datetime.now(UTC)
         chats = await asyncio.to_thread(joined_chat_ids, self.cfg.db_path)
-        start = now - timedelta(hours=self.cfg.backfill_hours) if self._first_round else now - JOIN_MARGIN
-        self._first_round = False
+        start = now - timedelta(hours=self.cfg.backfill_hours)
         count = 0
         for chat_id in sorted(chats):
+            new = chat_id not in self._since
             since = max(self._since.setdefault(chat_id, start), now - EDIT_WINDOW)
             saved, deleted = await asyncio.to_thread(self._changes, chat_id, since)
             for msg in saved:
                 await self._ingest.save_message(msg)
             if deleted:
                 await self._ingest.mark_deleted(DeletedMessages(chat_id, deleted))
+            if new:
+                await asyncio.to_thread(mark_history, self.cfg.db_path, chat_id)
             count += len(saved) + bool(deleted)
             if saved or deleted:
                 log.info("Mirrored chat %s: %d message(s), %d delete(s)", chat_id, len(saved), len(deleted))
@@ -237,7 +238,15 @@ class MirrorJoiner(ChatJoiner):
     _DETAILED = READ_SQL  # stage copies the details of every chat prod reads, whoever reads it there
 
     def __init__(self, db_path: Path, source: Source, photos_dir: Path, *, interval: float = POLL_INTERVAL) -> None:
-        super().__init__(db_path, None, photos_dir, pause=0.0, interval=interval, retry=(RETRY_NOW, RETRY_NOW))
+        super().__init__(
+            db_path,
+            None,
+            photos_dir,
+            history=_copied_by_the_mirror,
+            pause=0.0,
+            interval=interval,
+            retry=(RETRY_NOW, RETRY_NOW),
+        )
         self._source = source
 
     async def run_once(self) -> int:
@@ -344,6 +353,11 @@ class MirrorJoiner(ChatJoiner):
         if photo and not _copy(self._source.chat_photos, self._photos_dir, photo):
             photo = None
         return Details(row["title"], row["username"], photo)
+
+
+async def _copied_by_the_mirror(chat_id: int) -> int:
+    """MirrorJoiner never joins through Telegram; MirrorScraper copies a new chat's history on its next round."""
+    return 0
 
 
 def _waiting() -> Outcome:

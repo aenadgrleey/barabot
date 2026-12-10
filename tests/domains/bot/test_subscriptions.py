@@ -6,6 +6,7 @@ from barabot.__main__ import main
 from barabot.core.chats import ChatId, ChatList, ChatStatus, Invite, Username, parse_chat, ref_from_row, ref_to_row
 from barabot.core.db import connect, migrate
 from barabot.domains.bot import subscriptions
+from tests.domains.bot.test_preview import FakePreviews
 
 
 @pytest.fixture
@@ -221,13 +222,19 @@ def test_start_points_the_menu_button_at_the_mini_app(tmp_path):
     cfg = SimpleNamespace(
         bot_token_path=token, db_path=tmp_path / "barabot.sqlite", web=WebConfig("https://barabot.example", 8765)
     )
-    service = BotService(cfg, SimpleNamespace(client=Client()), "https://barabot.example/app/", drafter=None)  # pyright: ignore[reportArgumentType]
+    service = BotService(
+        cfg,
+        SimpleNamespace(client=Client()),  # pyright: ignore[reportArgumentType]
+        "https://barabot.example/app/",
+        drafter=None,  # pyright: ignore[reportArgumentType]
+        previews=FakePreviews(cfg.db_path),
+    )
     asyncio.run(service.start())
     menu, commands, russian = requests
     assert isinstance(menu, SetBotMenuButtonRequest)
     assert menu.button.url == "https://barabot.example/app/"
     assert isinstance(commands, SetBotCommandsRequest) and commands.lang_code == ""
-    assert [c.command for c in commands.commands] == ["addsub", "removesub", "mcp", "lang"]
+    assert [c.command for c in commands.commands] == ["addsub", "removesub", "preview", "why", "mcp", "lang"]
     assert isinstance(russian, SetBotCommandsRequest) and russian.lang_code == "ru"
     assert russian.commands[0].description == "Описать, что искать"
 

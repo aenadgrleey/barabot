@@ -187,11 +187,30 @@ def _keep(value: _T | Unset, current: _T) -> _T:
     return current if isinstance(value, Unset) else value
 
 
+def ensure_chat(conn: sqlite3.Connection, ref: ChatRef) -> int:
+    """The `chats` row of a reference, added as pending when it is new; its ID. Inside the caller's transaction."""
+    kind, value = ref_to_row(ref)
+    chat_id = ref.id if isinstance(ref, ChatId) else None
+    conn.execute("INSERT OR IGNORE INTO chats (kind, value, chat_id) VALUES (?, ?, ?)", (kind, value, chat_id))
+    return int(conn.execute("SELECT id FROM chats WHERE kind = ? AND value = ?", (kind, value)).fetchone()["id"])
+
+
+def chat_rows(db_path: Path, subscription_id: int) -> list[int]:
+    """The `chats` rows a subscription reads, folders' chats included."""
+    conn = connect(db_path)
+    try:
+        rows = conn.execute(
+            "SELECT chat FROM subscription_chats WHERE subscription_id = ? ORDER BY chat", (subscription_id,)
+        ).fetchall()
+    finally:
+        conn.close()
+    return [row["chat"] for row in rows]
+
+
 def _link_chats(conn: sqlite3.Connection, subscription_id: int, refs: Sequence[ChatRef]) -> None:
     for ref in refs:
         kind, value = ref_to_row(ref)
-        chat_id = ref.id if isinstance(ref, ChatId) else None
-        conn.execute("INSERT OR IGNORE INTO chats (kind, value, chat_id) VALUES (?, ?, ?)", (kind, value, chat_id))
+        ensure_chat(conn, ref)
         # A chat can come both by name and from a folder, hence OR IGNORE.
         conn.execute(
             "INSERT OR IGNORE INTO subscription_chats (subscription_id, chat) "

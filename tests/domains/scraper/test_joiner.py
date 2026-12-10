@@ -44,6 +44,11 @@ class FakeClient:
         self.broken = set()  # channel IDs whose join gets an answer nobody expects
         self.requests = []
         self.downloads = []
+        self.histories = []  # chat IDs whose recent history the joiner read
+
+    async def pull_history(self, chat_id):
+        self.histories.append(chat_id)
+        return 0
 
     async def get_entity(self, target):
         if target in self.not_ours:
@@ -127,7 +132,7 @@ def chats(db):
 
 def run(db, client):
     """One round; returns how many chats it tried and every chat the database now marks joined."""
-    joiner = ChatJoiner(db, client, db.parent / "photos", pause=0)
+    joiner = ChatJoiner(db, client, db.parent / "photos", history=client.pull_history, pause=0)
     tried = asyncio.run(joiner.run_once())
     return tried, sorted(joined_chat_ids(db))
 
@@ -154,9 +159,12 @@ def test_joins_every_kind_of_chat_and_watches_it(db):
         "id:-1000000000444": ("joined_scraper", -1000000000444, "Watched"),
     }
     assert {type(r).__name__ for r in client.requests} == {"JoinChannelRequest", "ImportChatInviteRequest"}
+    # Each chat's recent history is read right after it is joined, so it does not start empty.
+    assert sorted(client.histories) == sorted(joined)
 
     # Nothing left to do on the next round.
     assert run(db, client)[0] == 0
+    assert len(client.histories) == 4
 
 
 def test_already_a_member_counts_as_joined(db):
@@ -296,6 +304,7 @@ def test_folder_link_expands_into_its_channels_once(db):
         ("username", "flats", 2),
         ("id", "-1000000000444", 2),
     }
+    assert client.histories == [-1000000000111, -1000000000444]
 
     # Nothing left to do on the next round, and no duplicated rows.
     assert run(db, client)[0] == 0
@@ -360,7 +369,8 @@ def test_folder_without_channels_fails(db, caplog):
 
 def test_service_joins_until_stopped(db):
     subscriptions.save(db, user_id=USER, author="a", query="q", chats=["@flats"])
-    joiner = JoinerService(ChatJoiner(db, FakeClient(), db.parent / "photos"))
+    client = FakeClient()
+    joiner = JoinerService(ChatJoiner(db, client, db.parent / "photos", history=client.pull_history))
 
     async def scenario():
         await joiner.start()
@@ -620,3 +630,22 @@ def test_a_chat_the_client_cannot_check_stays_on_probation(db, caplog):
         run(db, client)
     assert (row(db, "flats")["status"], row(db, "flats")["probation"]) == ("joined_scraper", 3)
     assert "does not know it" in caplog.text
+
+
+def test_chats_of_a_waiting_preview_are_joined_though_no_subscription_names_them(db):
+    conn = connect(db)
+    conn.execute("INSERT INTO chats (kind, value) VALUES ('username', 'flats'), ('username', 'old')")
+    conn.execute(
+        "INSERT INTO previews (id, user_id, surface, author, query, hours, max_listings, status) VALUES "
+        "('p1', 1, 'mcp', 'a', 'q', 24, 50, 'waiting'), ('p2', 1, 'mcp', 'a', 'q', 24, 50, 'done')"
+    )
+    conn.execute("INSERT INTO preview_chats (preview_id, chat) SELECT 'p1', id FROM chats WHERE value = 'flats'")
+    conn.execute("INSERT INTO preview_chats (preview_id, chat) SELECT 'p2', id FROM chats WHERE value = 'old'")
+    conn.close()
+    client = FakeClient()
+    client.usernames["old"] = channel(666, "Old preview", megagroup=True)
+
+    _, joined = run(db, client)
+
+    assert joined == [-1000000000111]  # a finished preview no longer brings its chats in
+    assert client.histories == [-1000000000111]

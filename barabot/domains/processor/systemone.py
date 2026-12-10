@@ -121,7 +121,7 @@ class SystemOneDecider:
     """One request per call: text only, or text with photos (at most `images.max_images`).
 
     Every request passes the budget's limit first and is charged to the subscriptions it checked after,
-    under the subclass's `source`.
+    under the subclass's `source`; a preview's request to its user, under the preview source.
     """
 
     source: ClassVar[str]  # the spend ledger's source, also the name in logs
@@ -144,7 +144,12 @@ class SystemOneDecider:
         raise NotImplementedError
 
     async def decide(
-        self, text: str, subscriptions: Sequence[Subscription], photos: Sequence[Path] = ()
+        self,
+        text: str,
+        subscriptions: Sequence[Subscription],
+        photos: Sequence[Path] = (),
+        *,
+        preview_user: int | None = None,
     ) -> list[Decision]:
         if not subscriptions:
             return []
@@ -182,6 +187,7 @@ class SystemOneDecider:
         await self._budget.record_request_async(
             source=self.source,
             subscription_ids=[sub.id for sub in subscriptions],
+            preview_user=preview_user,
             round=round,
             questions=len(questions),
             photos=len(photos),

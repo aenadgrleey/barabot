@@ -505,7 +505,7 @@ def test_the_joiner_does_not_write_over_a_chat_the_bot_reads(db, tmp_path):
     fail(db, str(CHAT_ID))
     reader, _, _, _ = make_reader(db, tmp_path)
     run(reader._on_participant(ADDED))
-    joiner = ChatJoiner(db, None, tmp_path / "chat-photos")
+    joiner = ChatJoiner(db, None, tmp_path / "chat-photos", history=no_history)
     row_id = connect(db).execute("SELECT id FROM chats WHERE value = ?", (str(CHAT_ID),)).fetchone()[0]
 
     # The joiner tried the chat before the bot came in and writes its outcome after.
@@ -670,3 +670,7 @@ def test_a_failed_chat_nobody_left_to_the_bot_is_not_asked_about(db):
     save(db, "@flats_prague")
     fail(db, "flats_prague")  # the joiner failed it for another reason, such as a ban
     assert run(make_asker(db, FakeScreen()).ask_once()) == 0
+
+
+async def no_history(chat_id):
+    return 0

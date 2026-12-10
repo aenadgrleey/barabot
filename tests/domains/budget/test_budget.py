@@ -4,7 +4,7 @@ import pytest
 
 from barabot.core.db import connect, migrate
 from barabot.core.logs import NOTICE
-from barabot.domains.budget import JEV, START, SUBQ, Budget, BudgetExhausted
+from barabot.domains.budget import DRAFT, JEV, PREVIEW, START, SUBQ, Budget, BudgetExhausted
 
 PRICE = 1.0  # $1 per million tokens keeps the arithmetic readable
 
@@ -138,3 +138,22 @@ def test_requests_from_before_the_ledger_count_toward_the_limit_once(db):
         budget.check_limit()
     assert [(row.user_id, row.nano_usd) for row in budget.by_user()] == [(None, 1_000_000_000)]
     assert budget.by_user(since="2026-11-02 00:00:00")[0].nano_usd == 300_000_000
+
+
+def test_a_preview_is_its_users_and_counts_as_its_deciders_request(db):
+    budget = Budget(db, active=JEV, limit_usd=None, prices={JEV: 1.0})
+    sub = subscribe(db, 42)
+    pay(budget, 1_000, subscription_ids=(sub,))
+    budget.record_request(
+        source=JEV, subscription_ids=[0], round=1, questions=2, photos=0, input_tokens=3_000, output_tokens=0,
+        preview_user=42,
+    )  # fmt: skip
+    budget.record_draft(user_id=42, model="m", input_tokens=1, output_tokens=1, nano_usd=7)
+
+    [jev] = budget.decider_requests(START, budget.mark())
+    assert (jev.requests, jev.nano_usd) == (2, 4_000_000)
+    assert budget.decider_nano(JEV) == 4_000_000 and budget.total_nano(JEV) == 1_000_000
+    assert budget.total_nano(PREVIEW) == 3_000_000
+    charges = {(c.subscription_id, c.source): c.nano_usd for c in budget.charges(START, budget.mark())}
+    assert charges == {(sub, None): 1_000_000, (None, PREVIEW): 3_000_000, (None, DRAFT): 7}
+    assert budget.adopt_unledgered() == 0

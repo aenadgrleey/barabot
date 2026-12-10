@@ -1,5 +1,6 @@
 """The MCP connector end to end: OAuth with a fake Telegram, then tools over /mcp."""
 
+import asyncio
 import base64
 import gzip
 import hashlib
@@ -21,6 +22,7 @@ from barabot.domains.bot.notifier import Undeliverable
 from barabot.domains.mcp.server import CALLBACK_PATH, build_app, login_bot_mismatch
 from barabot.domains.mcp.telegram_login import ISSUER, JWKS_URI, TelegramLogin, TelegramLoginError, TelegramUser
 from tests.core.test_events import events_of
+from tests.domains.bot.test_preview import FakePreviews
 
 PUBLIC = "https://barabot.example"
 BOT_ID = "777000"
@@ -83,7 +85,12 @@ def db(tmp_path):
 
 
 @pytest.fixture
-def client(db, login, greeted, unreachable):
+def previews(db):
+    return FakePreviews(db)
+
+
+@pytest.fixture
+def client(db, login, greeted, unreachable, previews):
     class Bot:
         async def send(self, user_id: int, text: str) -> int:
             if unreachable.on:
@@ -97,7 +104,7 @@ def client(db, login, greeted, unreachable):
         async def edit(self, user_id: int, message_id: int, text: str) -> None:
             raise AssertionError("the connector only sends")
 
-    app = build_app(db, login, Bot(), PUBLIC, port=8765)
+    app = build_app(db, login, Bot(), previews, PUBLIC, port=8765)
     with TestClient(app, base_url=PUBLIC, follow_redirects=False) as test_client:
         yield test_client
 
@@ -196,7 +203,14 @@ def test_full_flow_logs_in_through_telegram_and_manages_own_subscriptions(client
 
     access = tokens["access_token"]
     names = {tool["name"] for tool in rpc(client, access, "tools/list").json()["result"]["tools"]}
-    assert names == {"list_subscriptions", "add_subscription", "update_subscription", "remove_subscription"}
+    assert names == {
+        "list_subscriptions",
+        "add_subscription",
+        "update_subscription",
+        "remove_subscription",
+        "preview_subscription",
+        "get_preview",
+    }
 
     added = call_tool(
         client,
@@ -385,3 +399,80 @@ def test_every_tool_declares_whether_it_writes(client):
         assert tools[name]["readOnlyHint"] is False
         assert tools[name]["destructiveHint"] is False
     assert tools["remove_subscription"]["destructiveHint"] is True
+    assert tools["get_preview"]["readOnlyHint"] is True
+    # A preview may make barabot join a chat and costs the user, so it is not read-only.
+    assert tools["preview_subscription"]["readOnlyHint"] is False
+    assert tools["preview_subscription"]["destructiveHint"] is False
+
+
+def test_preview_tools_start_jobs_for_the_caller_and_show_only_their_own(client, db, previews):
+    _, tokens, _, _ = connect(client)
+    access = tokens["access_token"]
+    mine = subscriptions.save(db, user_id=USER_ID, author="сдаёт", query="квартира", chats=["@flats"]).id
+    theirs = subscriptions.save(db, user_id=7, author="сдаёт", query="квартира", chats=["@flats"]).id
+
+    tried = call_tool(
+        client,
+        access,
+        "preview_subscription",
+        {"author": "сдаёт квартиру", "query": "квартира", "chats": ["@flats"], "hours": 12},
+    )["structuredContent"]
+    assert tried["status"] == "done" and tried["hours"] == 12
+    assert [item["link"] for item in tried["result"]["matched"]] == ["https://t.me/flats/1"]
+    assert tried["result"]["checked"] == 2
+    saved = call_tool(client, access, "preview_subscription", {"subscription_id": mine})["structuredContent"]
+    assert saved["query"] == "квартира" and saved["subscription_id"] == mine
+    assert previews.started == [
+        {"user": USER_ID, "surface": "mcp", "subscription_id": None, "chats": ["@flats"]},
+        {"user": USER_ID, "surface": "mcp", "subscription_id": mine, "chats": []},
+    ]
+
+    refused = call_tool(client, access, "preview_subscription", {"subscription_id": theirs})
+    assert refused["isError"] is True and f"no subscription {theirs}" in refused["content"][0]["text"]
+    both = call_tool(client, access, "preview_subscription", {"subscription_id": mine, "query": "x"})
+    assert both["isError"] is True
+
+    assert call_tool(client, access, "get_preview", {"job_id": tried["job_id"]})["structuredContent"] == tried
+    # Someone else's job looks the same as a missing one.
+    asyncio.run(previews.start(7, "mcp", subscription_id=theirs))
+    other = call_tool(client, access, "get_preview", {"job_id": "job3"})
+    assert other["isError"] is True and "no preview job3" in other["content"][0]["text"]
+
+    tools = [e["props"]["tool"] for e in events_of(db, USER_ID) if e["name"] == "mcp.tool"]
+    assert tools[-6:] == [
+        "preview_subscription",
+        "preview_subscription",
+        "preview_subscription",
+        "preview_subscription",
+        "get_preview",
+        "get_preview",
+    ]
+
+
+def test_a_preview_still_waiting_returns_the_job_and_its_chats(client, db, previews):
+    _, tokens, _, _ = connect(client)
+    previews.waiting = True
+    waiting = call_tool(
+        client,
+        tokens["access_token"],
+        "preview_subscription",
+        {"author": "сдаёт квартиру", "query": "квартира", "chats": ["@new_chat"]},
+    )["structuredContent"]
+    assert waiting["status"] == "waiting" and "result" not in waiting
+    assert waiting["chats"][0]["history"] == "joining"
+    assert "get_preview" in waiting["note"] and "joined" in waiting["chats"][0]["note"]
+
+
+def test_the_instructions_carry_the_drafters_rules_and_examples():
+    from barabot.domains.bot.drafter import DOMAIN_RULES, EXAMPLES
+    from barabot.domains.mcp.server import INSTRUCTIONS, new_subscription_prompt
+
+    for rule in DOMAIN_RULES:
+        assert rule.strip() in INSTRUCTIONS
+    assert '- "велосипед" → author "продаёт велосипед"' in INSTRUCTIONS
+    # The drafter's JSON answers and its rule-breaking example are for the drafter only.
+    assert '"kind"' not in INSTRUCTIONS and "любой человек" not in INSTRUCTIONS
+    assert sum(example.for_agent for example in EXAMPLES) == INSTRUCTIONS.count('" → author "')
+    prompt = new_subscription_prompt("ищу велосипед {not a placeholder}")
+    assert prompt.startswith("Help me set up a Barabot subscription for this: ищу велосипед {not a placeholder}")
+    assert "preview_subscription" in prompt and DOMAIN_RULES[0].strip() in prompt

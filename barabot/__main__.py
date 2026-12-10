@@ -61,6 +61,7 @@ from barabot.domains.bot.drafter.openrouter import OpenRouterModel
 from barabot.domains.bot.groups import GroupAsker, GroupMembership, require_group_reading
 from barabot.domains.bot.new_users import NewUsersReporter
 from barabot.domains.bot.notifier import Notifier
+from barabot.domains.bot.preview import PreviewPointer
 from barabot.domains.bot.service import BotService, TelethonScreen
 from barabot.domains.budget import Budget
 from barabot.domains.mcp.server import build_connector, login_bot_mismatch
@@ -68,6 +69,8 @@ from barabot.domains.miniapp import routes as miniapp
 from barabot.domains.processor import jev, mock, subq
 from barabot.domains.processor.listing import ListingProcessor
 from barabot.domains.processor.matching import Decider
+from barabot.domains.processor.preview import PreviewJobs
+from barabot.domains.processor.replay import DEFAULT_HOURS, DEFAULT_LISTINGS, Replayer
 from barabot.domains.processor.stats import StatsReporter
 from barabot.domains.scraper import JoinerService, ScraperService
 from barabot.domains.scraper.bot_scraper import BotScraper
@@ -184,6 +187,7 @@ def _build_services(
     budget: Budget,
     bot: TelethonSender,
     drafter: ModelDrafter,
+    previews: PreviewJobs,
 ) -> list[Service]:
     """Construct all services. Add a new domain by adding one line here."""
     chat_photos = cfg.media_dir / "chat-photos"  # the joiner writes them, the Mini App serves them
@@ -200,16 +204,20 @@ def _build_services(
         # updates caught up on connect. The lock keeps a claim, a request and the bot reader in step.
         tg_client = make_client(cfg)
         groups_lock = asyncio.Lock()
+        scraper = ScraperService(cfg, tg_client, ingest, photos)
         services = [
-            ScraperService(cfg, tg_client, ingest, photos),
+            scraper,
             BotScraper(cfg.db_path, bot.client, ingest, photos, chat_photos, lock=groups_lock),
-            JoinerService(ChatJoiner(cfg.db_path, tg_client, chat_photos)),
+            # After a join, the joiner reads the chat's recent history with the scraper's own backfill loop.
+            JoinerService(ChatJoiner(cfg.db_path, tg_client, chat_photos, history=scraper.history.pull)),
             # Where this joiner cannot enter a chat by ID: ask the owners to add the bot, and take it in.
             GroupAsker(cfg.db_path, TelethonScreen(bot), bot.link, lock=groups_lock),
             GroupMembership(cfg.db_path, bot, TelethonScreen(bot), chat_photos, lock=groups_lock),
         ]
     # The Mini App's language menu switches the bot's language too.
-    bot_service = BotService(cfg, bot, menu_url=miniapp.page_url(cfg.web.public_url), drafter=drafter)
+    bot_service = BotService(
+        cfg, bot, menu_url=miniapp.page_url(cfg.web.public_url), drafter=drafter, previews=previews
+    )
     services += [
         bot_service,
         # Each domain builds its own app; the web server only puts them under one URL.
@@ -227,7 +235,8 @@ def _build_services(
                         bot_service,
                     ),
                 ),
-                ("", build_connector(cfg, cfg.db_path, bot)),  # the root: OAuth metadata lives in /.well-known
+                # The root: OAuth metadata lives in /.well-known.
+                ("", build_connector(cfg, cfg.db_path, bot, previews)),
             ],
         ),
     ]
@@ -293,11 +302,14 @@ async def _run_barabot() -> None:
         # Before launch: DBOS finds the instances by name when it recovers runs.
         notifier = Notifier(cfg.db_path, bot)
         processor = ListingProcessor(cfg.db_path, cfg.media_dir, decider, notifier)
+        previews = PreviewJobs(
+            cfg.db_path, Replayer(cfg.db_path, cfg.media_dir, decider), PreviewPointer(cfg.db_path, bot)
+        )
         durable.launch(cfg.dbos_path)
         dbos_up = True
         await processor.open()
         await notifier.open()
-        services = _build_services(cfg, processor, photos, budget, bot, drafter)
+        services = _build_services(cfg, processor, photos, budget, bot, drafter, previews)
 
         # Start every service before any can race. If one raises,
         # we tear down the already-started ones in reverse order.
@@ -355,6 +367,8 @@ def _subscription_command(args: argparse.Namespace) -> int:
     from barabot.core.config import DATA_DIR
     from barabot.domains.bot import subscriptions
 
+    if args.subscription_cmd == "preview":
+        return asyncio.run(_preview_command(args))
     path = DATA_DIR / "barabot.sqlite"
     db.migrate(path)
     if args.subscription_cmd == "add":
@@ -390,6 +404,52 @@ def _subscription_command(args: argparse.Namespace) -> int:
     return 1
 
 
+async def _preview_command(args: argparse.Namespace) -> int:
+    """Replay a subscription over recent listings with the configured decider and print it; nothing is sent.
+
+    The decider requests are charged to the subscription's owner, as a preview of theirs would be; no event
+    is recorded, since the owner did not ask.
+    """
+    from barabot.domains.bot import subscriptions
+    from barabot.domains.processor.replay import Wording
+
+    cfg = _load_config_or_exit()
+    _configure_logging("WARNING")
+    db.migrate(cfg.db_path)
+    row = next((r for r in subscriptions.list_all(cfg.db_path) if r.id == args.id), None)
+    if row is None:
+        print(f"no subscription {args.id}", file=sys.stderr)
+        return 1
+    decider, _ = _build_matching(cfg, _build_budget(cfg))
+    try:
+        replay = await Replayer(cfg.db_path, cfg.media_dir, decider).recent(
+            row.user_id,
+            Wording(row.author, row.author_not, row.query),
+            subscriptions.chat_rows(cfg.db_path, row.id),
+            hours=args.hours,
+            limit=args.limit,
+            subscription_id=row.id,
+        )
+    finally:
+        await decider.aclose()
+    print(f"subscription {row.id}{'' if row.active else ' (off)'}: {row.author} | not: {row.author_not} | {row.query}")
+    print(f"decider {replay.decider or cfg.decider.name}, since {replay.since} UTC")
+    for chat in replay.chats:
+        print(f"  {chat.chat} ({chat.title or '?'}): {chat.status}, history {chat.history}, since {chat.since}")
+    print(
+        f"checked {replay.checked} of {replay.available}, {len(replay.matched)} matched, {replay.failed} failed"
+        + (f", stopped: {replay.stopped}" if replay.stopped else "")
+    )
+    for item in replay.listings:
+        mark = "MATCH" if item.matched else "     "
+        answer = item.error or (
+            f"author {item.author_p:.2f} ({item.author_margin:+.2f}), {item.choice} {item.p_fits:.2f} "
+            f"({item.fits_margin:+.2f}), round {item.round}"
+        )
+        print(f"{mark} {item.posted_at} {item.link or '?'} v{item.version}: {answer}\n      {item.snippet}")
+    return 0
+
+
 def _build_budget(cfg: Config) -> Budget:
     """The one Budget of the process; everything that pays or reports on spend gets this instance."""
     deciders = (jev.JevDecider, subq.SubqDecider, mock.MockDecider)
@@ -399,7 +459,7 @@ def _build_budget(cfg: Config) -> Budget:
 
 def _spend_command(args: argparse.Namespace) -> int:
     from barabot.domains.budget import to_usd
-    from barabot.domains.budget.ledger import DECIDERS
+    from barabot.domains.budget.ledger import DECIDERS, PREVIEW
 
     cfg = _load_config_or_exit()
     db.migrate(cfg.db_path)
@@ -407,8 +467,9 @@ def _spend_command(args: argparse.Namespace) -> int:
     limit = f"${budget.limit_usd:.2f}" if budget.limit_usd else "no limit"
     print(f"total ${to_usd(budget.total_nano()):.4f}")
     for source in DECIDERS:
-        spent = f"  {source} ${to_usd(budget.total_nano(source)):.4f}"
+        spent = f"  {source} ${to_usd(budget.decider_nano(source)):.4f}"
         print(f"{spent} of {limit}, active" if source == budget.active else spent)
+    print(f"  of which previews ${to_usd(budget.total_nano(PREVIEW)):.4f}")
     print(f"\nlast {args.days} day(s):")
     for day in budget.by_day(days=args.days):
         print(f"  {day.day}  ${to_usd(day.nano_usd):.4f}")
@@ -463,6 +524,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     subs_sub.add_parser("list", help="List subscriptions.")
     p_remove = subs_sub.add_parser("remove", help="Deactivate a subscription.")
     p_remove.add_argument("id", type=int)
+    p_preview = subs_sub.add_parser(
+        "preview",
+        help="Replay a subscription over recent listings and print what would have matched; sends nothing. "
+        "The decider's cost is charged to the subscription's owner.",
+    )
+    p_preview.add_argument("id", type=int)
+    p_preview.add_argument("--hours", type=int, default=DEFAULT_HOURS, help="How far back to look")
+    p_preview.add_argument("--limit", type=int, default=DEFAULT_LISTINGS, help="Most listings to check, newest first")
 
     p_spend = sub.add_parser("spend", help="Show spend from the ledger: total, per day and per user.")
     p_spend.add_argument("--days", type=int, default=7, help="How many recent days to list")

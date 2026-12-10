@@ -82,6 +82,25 @@ def test_digest_counts_only_what_happened_since_the_previous_one(db, caplog):
     )
 
 
+def test_a_users_drafts_and_previews_are_listed_apart(db, caplog):
+    budget = Budget(db, active=JEV, limit_usd=None, prices={JEV: PRICE})
+    reporter = StatsReporter(db, budget, interval_seconds=3600)
+    asyncio.run(reporter.start())
+    budget.record_draft(user_id=111, model="m", input_tokens=1, output_tokens=1, nano_usd=200_000)
+    budget.record_request(
+        source=JEV, subscription_ids=[0], round=1, questions=2, photos=0, input_tokens=3_000, output_tokens=0,
+        preview_user=111,
+    )  # fmt: skip
+    with caplog.at_level(NOTICE):
+        lines = reporter.report().splitlines()
+    assert "jev 1 request(s), 0 with photos (0 photos), 3000 tokens (~3000/request, $0.0030)" in lines[0]
+    assert lines[1:] == [
+        "user 111: $0.0032, 0 subscription(s)",
+        "  previews $0.0030, 1 request(s), 0 match(es)",
+        "  drafts $0.0002, 1 request(s), 0 match(es)",
+    ]
+
+
 def test_message_links():
     assert message_link(-1001234567890, 42) == "https://t.me/c/1234567890/42"
     assert message_link(-4567, 42) == "chat -4567 msg 42"

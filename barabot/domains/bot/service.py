@@ -12,10 +12,14 @@ Every private message goes through `_on_message`, which routes it:
                       list: without an ID it points to the Mini App
     /removesub [words]  find a subscription and remove it after a confirmation,
                       see `removesub.py`
+    /preview ID [hours]  what a subscription would have found lately, see `preview.py`
+    /why              as a reply to a listing message: which subscription matched
+                      it and how sure the decider was, see `preview.py`
     /mcp              the connector address and how to add it
     /lang [en|ru]     switch between English and Russian; without an
                       argument, buttons for both
-    other text        the user's /addsub or /editsub draft, if they have one
+    other text        the user's /addsub or /editsub draft, if they have one;
+                      otherwise a reply to a listing message is read as /why
 
 Commands stay available to every user, including a future agent mode:
 the agent would take the text that no command and no draft claims, where
@@ -90,9 +94,12 @@ from barabot.domains.bot.addsub import (
 from barabot.domains.bot.client import TelethonSender
 from barabot.domains.bot.drafter import Drafter
 from barabot.domains.bot.language import LANGS, Lang
+from barabot.domains.bot.preview import PreviewFlow
 from barabot.domains.bot.removesub import PREFIX as REMOVE_PREFIX
 from barabot.domains.bot.removesub import RemoveSubFlow
 from barabot.domains.bot.texts import EN, LANGUAGE_NAMES, Texts, texts
+from barabot.domains.bot.thinking import telethon_drafts
+from barabot.domains.processor.preview import Previews
 
 log = logging.getLogger(__name__)
 
@@ -101,7 +108,7 @@ LANG_PREFIX = "lang:"  # + a language code
 _COMMAND = re.compile(r"^/(\w+)(?:@\w+)?(?:\s+(.*))?$", re.DOTALL)
 _EDIT_START = re.compile(r"editsub-(\d+)")
 _SUBSCRIPTION_ID = re.compile(r"#?(\d+)")
-_COMMANDS = ("start", "addsub", "editsub", "removesub", "mcp", "lang")
+_COMMANDS = ("start", "addsub", "editsub", "removesub", "preview", "why", "mcp", "lang")
 
 
 def mcp_text(cfg: Config, t: Texts) -> str:
@@ -259,7 +266,7 @@ class TelethonScreen:
 
 
 class BotService:
-    def __init__(self, cfg: Config, bot: TelethonSender, menu_url: str, drafter: Drafter) -> None:
+    def __init__(self, cfg: Config, bot: TelethonSender, menu_url: str, drafter: Drafter, previews: Previews) -> None:
         self.cfg = cfg
         self.client = bot.client
         self._menu_url = menu_url
@@ -267,6 +274,7 @@ class BotService:
         api = BarabotApi(cfg.db_path, surface="bot")
         self.addsub = AddSubFlow(cfg.db_path, api, drafter, self._screen, menu_url)
         self.removesub = RemoveSubFlow(cfg.db_path, api, self._screen, menu_url)
+        self.preview = PreviewFlow(cfg.db_path, previews, self._screen, telethon_drafts(self.client))
 
     async def start(self) -> None:
         token = self.cfg.bot_token_path.read_text(encoding="utf-8").strip()
@@ -322,7 +330,8 @@ class BotService:
             return
         try:
             sender = await event.get_sender()
-            await self.handle(user_id, text, getattr(sender, "lang_code", None))
+            reply_to = event.message.reply_to_msg_id if event.message else None
+            await self.handle(user_id, text, getattr(sender, "lang_code", None), reply_to)
         except Exception:
             log.exception("Could not handle a message from user %d", user_id)
 
@@ -338,15 +347,19 @@ class BotService:
         except Exception:
             log.exception("Could not handle the chats picked by user %d", user_id)
 
-    async def handle(self, user_id: int, text: str, lang_code: str | None = None) -> None:
-        """One private message. `lang_code` is the user's Telegram language, when Telegram sent it."""
+    async def handle(self, user_id: int, text: str, lang_code: str | None = None, reply_to: int | None = None) -> None:
+        """One private message. `lang_code` is the user's Telegram language, when Telegram sent it;
+        `reply_to` the message it replies to."""
         lang = await self.follow_telegram(user_id, lang_code)
         t = texts(lang)
         command = _COMMAND.match(text)
         if command is None:
-            if not await self.addsub.on_text(user_id, text):
-                await self._record(user_id, "bot.text")
-                await self._send(user_id, t.hint)
+            if await self.addsub.on_text(user_id, text):
+                return
+            if reply_to is not None and await self.preview.why(user_id, reply_to, plain=True):
+                return
+            await self._record(user_id, "bot.text")
+            await self._send(user_id, t.hint)
             return
         name, rest = command.group(1).lower(), (command.group(2) or "").strip()
         edit = _EDIT_START.fullmatch(rest) if name == "start" else None
@@ -373,6 +386,10 @@ class BotService:
                 await self._screen.send(user_id, t.edit_ask, [[WebApp(t.open_subscriptions, self._menu_url)]])
         elif name == "removesub":
             await self.removesub.start(user_id, rest)
+        elif name == "preview":
+            await self.preview.preview(user_id, rest)
+        elif name == "why":
+            await self.preview.why(user_id, reply_to)
         elif name == "mcp":
             await self.client.send_message(user_id, mcp_text(self.cfg, t), parse_mode="html", link_preview=False)
         elif name == "lang":

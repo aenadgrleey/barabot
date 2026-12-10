@@ -10,6 +10,7 @@ subscription or draft session:
     draft_turns    every /addsub message to the drafter and its outcome,
                    by `session`, the same value as the draft.* events carry
     spend          what each user cost
+    previews       every preview job, its texts and its result
 
 A row:
 
@@ -61,7 +62,7 @@ EVENTS: dict[str, str] = {
     "subscription.removed": "A subscription was removed",
     # The bot.
     "bot.command": (
-        "A command. props: command (start, addsub, editsub, removesub, mcp, lang or other), "
+        "A command. props: command (start, addsub, editsub, removesub, preview, why, mcp, lang or other), "
         "arg (text came after it), payload (only on a start deep link: addsub, editsub or other)"
     ),
     "bot.picked": "The user chose chats with the chat picker's buttons. props: chats (how many came)",
@@ -98,13 +99,36 @@ EVENTS: dict[str, str] = {
         "The bot was removed from a chat it read, and the owner got the button again; "
         "an event per owner. props: subscriptions (theirs naming it)"
     ),
+    "why.answered": (
+        "/why, or a plain reply to a listing message, answered which subscriptions matched it. "
+        "props: found (the reply was to a listing message the bot sent), matched (the user's subscriptions "
+        "that matched that version), checked (theirs that were checked on it)"
+    ),
     "removesub.listed": "/removesub answered. props: search (words came with it), found (subscriptions shown)",
     "removesub.picked": "A subscription tapped in the /removesub list; the confirmation is shown",
     "removesub.kept": "Cancel on a /removesub confirmation",
     "removesub.closed": "Cancel on the /removesub list",
+    # Previews, see barabot/domains/processor/preview.py and replay.py; surface bot (/preview) or mcp.
+    "preview.started": (
+        "A preview job started. props: job, saved (true: a saved subscription's texts, which the event names), "
+        "chats (chats it reads), hours, limit (most listings it checks)"
+    ),
+    "replay.ran": (
+        "Texts were run through the decider over stored listings for a preview; nothing was notified. "
+        "props: job, mode (recent: the newest listings of chats; versions: exact listing versions), "
+        "checked (listings decided), matched, available (listings in the window before the limit cut them), "
+        "failed (listings the decider could not answer), stopped (budget: the spend limit cut the replay short)"
+    ),
+    "preview.pointed": (
+        "A preview finished after its caller stopped waiting, and the bot told the user. props: job, matched"
+    ),
     # MCP.
     "mcp.connected": "The user finished the connector's Telegram login",
-    "mcp.tool": "A tool call, before it runs; subscription.* tells whether a write went through. props: tool",
+    "mcp.tool": (
+        "A tool call, before it runs; subscription.* tells whether a write went through. props: tool "
+        "(list_subscriptions, add_subscription, update_subscription, remove_subscription, preview_subscription "
+        "or get_preview)"
+    ),
     # The Mini App.
     "miniapp.opened": "The Mini App loaded the user's subscriptions, on open and on every refresh",
 }

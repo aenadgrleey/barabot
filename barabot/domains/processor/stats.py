@@ -5,7 +5,7 @@ reports what happened since the previous digest: messages stored,
 listings decided, each decider's requests (and how many carried photos),
 tokens and spend, the active decider's spend against its limit, then each user the spend was charged to, with their
 subscriptions, chats and matches, and what drafting new subscriptions
-in the bot cost them.
+in the bot and previews cost them.
 
 Spend comes from the injected `Budget`; messages, matches, subscriptions
 and chats it reads from the app database itself.
@@ -23,7 +23,7 @@ from pathlib import Path
 from barabot.core.chats import ref_from_row
 from barabot.core.db import connect
 from barabot.core.logs import notice
-from barabot.domains.budget import START, Budget, Charge, DeciderRequests, Mark, to_usd
+from barabot.domains.budget import DRAFT, START, Budget, Charge, DeciderRequests, Mark, to_usd
 
 log = logging.getLogger(__name__)
 
@@ -157,8 +157,7 @@ def _user_lines(conn: sqlite3.Connection, charges: Sequence[Charge], since: _Mar
         lines.append(f"{who}: ${to_usd(sum(c.nano_usd for c in own)):.4f}, {count} subscription(s)")
         for charge in sorted(own, key=lambda c: (-c.nano_usd, c.subscription_id or 0)):
             sub_id = charge.subscription_id
-            # A user's spend outside any subscription is drafting new ones in the bot.
-            label = f"#{sub_id}" if sub_id is not None else ("drafts" if user_id is not None else "no subscription")
+            label = f"#{sub_id}" if sub_id is not None else _outside_label(user_id, charge.source)
             head = f"  {label} ${to_usd(charge.nano_usd):.4f}, {charge.requests} request(s), "
             head += f"{matches.get(sub_id, 0)} match(es)"
             sub = subs.get(sub_id) if sub_id is not None else None
@@ -170,6 +169,13 @@ def _user_lines(conn: sqlite3.Connection, charges: Sequence[Charge], since: _Mar
             where = ", ".join(dict.fromkeys(chats.get(sub["id"], []))) or "no chats"
             lines.append(f'{head}{off}: "{_short(sub["author"])}" / "{_short(sub["query"])}" in {where}')
     return lines
+
+
+def _outside_label(user_id: int | None, source: str | None) -> str:
+    """A user's spend outside any subscription: drafting new ones in the bot, or previews."""
+    if user_id is None:
+        return "no subscription"
+    return "drafts" if source == DRAFT else "previews"
 
 
 def _chat_label(row: sqlite3.Row) -> str:

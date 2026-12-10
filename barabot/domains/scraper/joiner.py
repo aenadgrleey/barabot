@@ -5,14 +5,18 @@ barabot/domains/bot/subscriptions.py). `JoinerService` runs `ChatJoiner`
 as its own service on the scraper's Telegram client, which `__main__`
 hands to both: through tgmux, a join made by the barabot integration is
 also what assigns the chat to barabot. Each round
-it takes the chats that an active subscription points to and that are
+it takes the chats that an active subscription or a waiting preview
+(barabot/domains/processor/preview.py) points to and that are
 
     pending     not tried yet
     requested   a join request waits for an admin; tried again every REQUESTED_RETRY
     failed      tried again every FAILED_RETRY, in case the chat changed
 
 joins them one at a time and writes back the status, `joined_scraper` on
-success, the chat ID and the title. Then every joined chat whose details were never looked up, or not
+success, the chat ID and the title. Right after a join it reads the chat's
+last BACKFILL_HOURS through the scraper's `HistoryPuller`, the loop the
+startup backfill runs, so a chat joined later does not start empty and a
+preview can replay it. Then every joined chat whose details were never looked up, or not
 for DETAILS_REFRESH, gets its title, @username and small photo from
 Telegram; the photo goes to the chat photos directory, where the Mini App
 reads it. A new column with no details_at is how all chats get them once.
@@ -55,6 +59,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import random
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -75,6 +80,9 @@ FAILED_RETRY = "-1 day"
 PAUSE_SPREAD = 0.5  # a pause lasts between 1 - PAUSE_SPREAD and 1 + PAUSE_SPREAD of JOIN_PAUSE
 PROBATION = (30, 300, 1800)  # seconds after a join when the joiner checks that the account is still in
 DETAILS_REFRESH = "-7 days"
+
+# Reads a newly joined chat's recent messages, by its chat ID; see service.HistoryPuller.
+PullHistory = Callable[[int], Awaitable[int]]
 
 # Telegram's answers that mean this reference will not get us into a chat.
 _GONE = (
@@ -266,6 +274,7 @@ class ChatJoiner:
         client: Any,
         photos_dir: Path,
         *,
+        history: PullHistory,
         pause: float = JOIN_PAUSE,
         interval: float = ROUND_INTERVAL,
         retry: tuple[str, str] = (REQUESTED_RETRY, FAILED_RETRY),
@@ -273,6 +282,7 @@ class ChatJoiner:
         self._db_path = db_path
         self._client = client
         self._photos_dir = photos_dir
+        self._history = history
         self._pause = pause
         self._interval = interval
         self._retry = retry  # when requested and failed chats are due again, as SQLite datetime modifiers
@@ -347,6 +357,7 @@ class ChatJoiner:
         await asyncio.to_thread(self._save, chat.id, outcome, chat.status)
         if outcome.status is ChatStatus.JOINED_SCRAPER and outcome.chat_id is not None:
             log.info("Joined %s (%s) as chat %s", chat.ref, outcome.title or "?", outcome.chat_id)
+            await self._history(outcome.chat_id)
         elif outcome.status is ChatStatus.REQUESTED:
             log.info("Asked to join %s; waiting for an admin", chat.ref)
         elif outcome.needs_bot:
@@ -432,6 +443,7 @@ class ChatJoiner:
         joined = await asyncio.to_thread(self._save_expansion, row_id, title, children)
         for chat_id in joined:
             log.info("Joined chat %s from folder %s", chat_id, ref)
+            await self._history(chat_id)
 
     async def _folder_title(
         self, result: types.chatlists.ChatlistInvite | types.chatlists.ChatlistInviteAlready
@@ -473,8 +485,10 @@ class ChatJoiner:
         try:
             rows = conn.execute(
                 "SELECT c.id, c.kind, c.value, c.status FROM chats c "
-                "WHERE EXISTS (SELECT 1 FROM subscription_chats sc JOIN subscriptions s ON s.id = sc.subscription_id "
-                "              WHERE sc.chat = c.id AND s.active = 1) "
+                "WHERE (EXISTS (SELECT 1 FROM subscription_chats sc JOIN subscriptions s ON s.id = sc.subscription_id "
+                "               WHERE sc.chat = c.id AND s.active = 1) "
+                "       OR EXISTS (SELECT 1 FROM preview_chats pc JOIN previews p ON p.id = pc.preview_id "
+                "                  WHERE pc.chat = c.id AND p.status = 'waiting')) "
                 "AND c.needs_bot = 0 "
                 "AND (c.status = 'pending' "
                 "     OR (c.status = 'requested' AND c.updated_at <= datetime('now', ?)) "
@@ -527,7 +541,10 @@ class ChatJoiner:
         conn = connect(self._db_path)
         try:
             with transaction(conn):
-                joined = outcome.status is ChatStatus.JOINED_SCRAPER
+                # joined_at marks where history ends and news begins, see notifier.py; it is set for the
+                # stage mirror's joined_bot too. Only the scraper account is on probation.
+                joined = outcome.status.read
+                probation = outcome.status is ChatStatus.JOINED_SCRAPER
                 conn.execute(
                     "UPDATE chats SET status = ?, chat_id = COALESCE(?, chat_id), title = COALESCE(?, title), "
                     "needs_bot = needs_bot OR ?, "
@@ -540,7 +557,7 @@ class ChatJoiner:
                         outcome.title,
                         outcome.needs_bot,
                         joined,
-                        joined,
+                        probation,
                         len(PROBATION),
                         row_id,
                         was.value,
@@ -614,7 +631,8 @@ class ChatJoiner:
                             child.outcome.status.value,
                         ),
                     )
-                    joined_now = child.outcome.status is ChatStatus.JOINED_SCRAPER
+                    joined_now = child.outcome.status.read
+                    probation = child.outcome.status is ChatStatus.JOINED_SCRAPER
                     conn.execute(
                         "UPDATE chats SET title = ?, parent_id = COALESCE(parent_id, ?), chat_id = ?, status = ?, "
                         "needs_bot = needs_bot OR ?, "
@@ -628,7 +646,7 @@ class ChatJoiner:
                             child.outcome.status.value,
                             child.outcome.needs_bot,
                             joined_now,
-                            joined_now,
+                            probation,
                             len(PROBATION),
                             child.kind,
                             child.value,

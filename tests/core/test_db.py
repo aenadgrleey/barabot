@@ -82,6 +82,25 @@ def test_migrate_adds_columns_to_tables_created_by_older_code(tmp_path: Path):
     assert {"subscriptions", "subscription_chats", "matches"} <= tables
 
 
+def test_migrate_marks_chats_the_scraper_read_before_history_at_as_read(tmp_path: Path):
+    path = tmp_path / "old.sqlite"
+    migrate(path)
+    conn = connect(path)
+    conn.execute("ALTER TABLE chats DROP COLUMN history_at")
+    conn.execute(
+        "INSERT INTO chats (kind, value, status, joined_at) VALUES ('username', 'read', 'joined_scraper', "
+        "'2026-11-01 10:00:00'), ('username', 'bot', 'joined_bot', NULL), ('username', 'new', 'pending', NULL)"
+    )
+    conn.close()
+
+    migrate(path)
+
+    conn = connect(path)
+    rows = dict(conn.execute("SELECT value, history_at FROM chats").fetchall())
+    conn.close()
+    assert rows == {"read": "2026-11-01 10:00:00", "bot": None, "new": None}
+
+
 def test_migrate_seeds_the_history_tables_with_what_an_older_database_kept(tmp_path: Path):
     path = tmp_path / "old.sqlite"
     migrate(path)

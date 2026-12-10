@@ -202,6 +202,23 @@ def test_a_public_chat_links_by_username(tmp_path):
     assert bot.sent[0][2].endswith("https://t.me/prague_flats/10")
 
 
+def test_a_post_from_before_the_join_is_history_and_never_sent(tmp_path):
+    async def scenario(db, ingest):
+        conn = connect(db)
+        conn.execute("UPDATE chats SET status = 'joined_scraper', joined_at = '2026-11-24 12:00:00'")
+        conn.close()
+        await ingest.save_message(msg("балкон"))  # posted at midnight, read with the chat's history at noon
+        assert await processed(1) == "version 1: 1 match(es)"
+        assert await notified(1) == "5 unchanged"
+        await ingest.save_message(SeenMessage(CHAT, 11, None, 42, datetime(2026, 11, 24, 13, tzinfo=UTC), "балкон", []))
+        later = ListingKey(CHAT, False, 11)
+        assert await (await DBOS.retrieve_workflow_async(later.workflow_id(1))).get_result() == "version 1: 1 match(es)"
+        assert await (await DBOS.retrieve_workflow_async(workflow_id(later, 1))).get_result() == "5 sent"
+
+    bot = run(tmp_path, scenario)
+    assert [text for _, _, text in bot.sent] == ['Matches "балкон"\nhttps://t.me/c/1234567890/11']
+
+
 def test_an_unchanged_listing_is_routed_again(tmp_path):
     """A run cancelled after deciding loses its notify; the next run, even unchanged, sends it.
 

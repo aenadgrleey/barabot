@@ -21,10 +21,16 @@ A request made for one user and no subscription yet, such as drafting a
 subscription in the bot, is one row with that user and subscription_id
 NULL.
 
+A preview is a decider request too, logged in `jev_usage` under the
+decider's source, but the user who asked for it pays it whole, under the
+`preview` source. So a decider's spend is its own rows plus the preview
+rows of its requests, see `decider_total`.
+
 Sources:
-    jev    TypeSafe Jev, a decision-model request; request_id is jev_usage.id
-    subq   Subquadratic SubQ Snap, a decision-model request; request_id is jev_usage.id
-    draft  a model request that drafts a subscription; request_id is draft_usage.id
+    jev      TypeSafe Jev, a decision-model request; request_id is jev_usage.id
+    subq     Subquadratic SubQ Snap, a decision-model request; request_id is jev_usage.id
+    preview  a decision-model request for a user's preview; request_id is jev_usage.id
+    draft    a model request that drafts a subscription; request_id is draft_usage.id
 """
 
 from __future__ import annotations
@@ -37,6 +43,7 @@ NANO_PER_USD = 1_000_000_000
 JEV = "jev"
 SUBQ = "subq"
 DECIDERS = (JEV, SUBQ)
+PREVIEW = "preview"
 DRAFT = "draft"
 
 
@@ -85,4 +92,13 @@ def total(conn: sqlite3.Connection, source: str | None = None) -> int:
     """All spend in nano-dollars, or the spend of one source."""
     return conn.execute(
         "SELECT coalesce(sum(nano_usd), 0) FROM spend WHERE ? IS NULL OR source = ?", (source, source)
+    ).fetchone()[0]
+
+
+def decider_total(conn: sqlite3.Connection, decider: str) -> int:
+    """What one decider's requests cost in nano-dollars, whoever paid: subscriptions or previews."""
+    return conn.execute(
+        "SELECT coalesce(sum(nano_usd), 0) FROM spend WHERE source = ? "
+        "OR (source = ? AND request_id IN (SELECT id FROM jev_usage WHERE source = ?))",
+        (decider, PREVIEW, decider),
     ).fetchone()[0]

@@ -48,6 +48,7 @@ from barabot.domains.bot.service import LANG_PREFIX, BotService
 from barabot.domains.bot.texts import EN, RU
 from barabot.domains.budget import JEV, Budget, BudgetExhausted
 from tests.core.test_events import events_of
+from tests.domains.bot.test_preview import FakePreviews
 
 USER = 42
 FLAT = Proposal("сдаёт квартиру", "ищет квартиру", "2 комнаты до 20 000 Kč")
@@ -191,6 +192,18 @@ def test_parse_answer(content, expected):
 def test_parse_answer_refuses_unusable_answers(content):
     with pytest.raises(DraftFailed):
         parse_answer(content)
+
+
+def test_the_prompt_is_the_one_the_bench_scored():
+    """The prompt is built from parts the MCP connector shares; the parts must join into the benched prompt.
+
+    A deliberate change to the prompt changes this hash: run the bench (bench/drafter) and update it then.
+    """
+    from barabot.domains.bot import drafter
+
+    assert drafter.PROMPT_HASH == "f4abd790"
+    assert all(part in drafter.PROMPT for part in drafter.DOMAIN_RULES)
+    assert all(example.render() in drafter.PROMPT for example in drafter.EXAMPLES)
 
 
 def test_a_long_proposal_is_too_long():
@@ -769,7 +782,13 @@ class FakeClient:
 def make_service(db, *answers):
     client = FakeClient()
     cfg = SimpleNamespace(db_path=db, web=WebConfig("https://barabot.example", 8765))
-    service = BotService(cfg, SimpleNamespace(client=client), "https://barabot.example/app/", FakeDrafter(*answers))  # pyright: ignore[reportArgumentType]
+    service = BotService(
+        cfg,
+        SimpleNamespace(client=client),  # pyright: ignore[reportArgumentType]
+        "https://barabot.example/app/",
+        FakeDrafter(*answers),
+        FakePreviews(db),
+    )
     return service, client
 
 

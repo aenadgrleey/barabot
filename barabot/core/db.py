@@ -20,6 +20,8 @@ analytics, see barabot/core/events.py; `users` has one row per person who ever a
 added with their first event. The `oauth_*` tables
 belong to the MCP connector. A `chats` row named by a folder link becomes
 `expanded`; the chats extracted from it are rows with `parent_id` set.
+`previews` holds preview jobs and their results, `preview_chats` the chats
+each one reads, see barabot/domains/processor/preview.py.
 
 A listing's identity is derived by the schema, not by Python. Each
 message row carries generated `listing_album` and `listing_ref` columns:
@@ -73,6 +75,10 @@ CREATE TABLE IF NOT EXISTS chats (
     -- after that, see ChatJoiner._verify
     joined_at  TEXT,
     probation  INTEGER NOT NULL DEFAULT 0,
+    -- when barabot last read the chat's last BACKFILL_HOURS of messages: the joiner after joining it, the
+    -- scraper's backfill at every start, the stage mirror on its first round; NULL: only messages since
+    -- the join are stored. Previews wait for it, see barabot/domains/processor/preview.py
+    history_at TEXT,
     -- see ChatStatus in barabot/core/chats.py
     status     TEXT    NOT NULL DEFAULT 'pending'
                CHECK (status IN ('pending', 'joined_scraper', 'joined_bot', 'requested', 'failed', 'expanded')),
@@ -355,7 +361,8 @@ CREATE INDEX IF NOT EXISTS draft_turns_by_subscription ON draft_turns (subscript
 -- Spend ledger, see barabot/domains/budget. One row per paid request and
 -- subscription it served, append-only.
 --   source      what was paid for: 'jev' or 'subq' (request_id is jev_usage.id),
---               or 'draft' (request_id is draft_usage.id, subscription_id NULL)
+--               'preview' (a decider request for a user's preview; request_id is jev_usage.id,
+--               subscription_id NULL), or 'draft' (request_id is draft_usage.id, subscription_id NULL)
 --   user_id     who it was spent on; NULL for spend from before the ledger
 --   nano_usd    the share in 1e-9 USD, priced when the row was written
 CREATE TABLE IF NOT EXISTS spend (
@@ -386,6 +393,47 @@ CREATE TABLE IF NOT EXISTS events (
 CREATE INDEX IF NOT EXISTS events_by_name ON events (name, at);
 CREATE INDEX IF NOT EXISTS events_by_user ON events (user_id, at);
 
+-- A preview job: a subscription's texts replayed over recent listings of its chats, see
+-- barabot/domains/processor/preview.py. Nothing here drives notifications.
+--   id               the job ID the user's agent or the bot holds; the DBOS workflow is preview:{id}
+--   surface          where it was started: bot or mcp
+--   subscription_id  the saved subscription it previews; NULL for texts that are not saved
+--   status           waiting (for chats to be joined) | running | done | failed
+--   chats            JSON, what barabot reads of each chat, refreshed while the job waits
+--   checked, total   progress of the replay: listings decided so far, of how many
+--   result           JSON replay result once done
+--   detached         1 once the caller stopped waiting; the bot then tells the user the result is ready
+CREATE TABLE IF NOT EXISTS previews (
+    id              TEXT    PRIMARY KEY,
+    user_id         INTEGER NOT NULL,
+    surface         TEXT    NOT NULL CHECK (surface IN ('bot', 'mcp', 'miniapp')),
+    subscription_id INTEGER,
+    author          TEXT    NOT NULL,
+    author_not      TEXT,
+    query           TEXT    NOT NULL,
+    hours           INTEGER NOT NULL,
+    max_listings    INTEGER NOT NULL,
+    status          TEXT    NOT NULL DEFAULT 'waiting'
+                    CHECK (status IN ('waiting', 'running', 'done', 'failed')),
+    chats           TEXT    NOT NULL DEFAULT '[]',
+    checked         INTEGER NOT NULL DEFAULT 0,
+    total           INTEGER NOT NULL DEFAULT 0,
+    result          TEXT,
+    error           TEXT,
+    detached        INTEGER NOT NULL DEFAULT 0,
+    created_at      TEXT    NOT NULL DEFAULT (datetime('now')),
+    finished_at     TEXT
+);
+CREATE INDEX IF NOT EXISTS previews_by_user ON previews (user_id, created_at);
+
+-- The chats a preview reads, as `chats` rows. The joiner joins the chats of waiting previews too.
+CREATE TABLE IF NOT EXISTS preview_chats (
+    preview_id TEXT    NOT NULL REFERENCES previews (id) ON DELETE CASCADE,
+    chat       INTEGER NOT NULL REFERENCES chats (id),
+    PRIMARY KEY (preview_id, chat)
+);
+CREATE INDEX IF NOT EXISTS preview_chats_by_chat ON preview_chats (chat);
+
 -- Everyone who ever acted, one row per Telegram user. events.insert adds the
 -- row with the user's first event; barabot/domains/bot/new_users.py announces it.
 --   first_seen_at  UTC; for a user from before this table, their earliest trace
@@ -403,6 +451,7 @@ _USER_TRACES = (
     ("subscriptions", "created_at"),
     ("draft_turns", "at"),
     ("draft_usage", "at"),
+    ("previews", "created_at"),
     ("spend", "at"),
     ("drafts", "updated_at"),
     ("deliveries", "updated_at"),
@@ -430,6 +479,7 @@ _ADDED_COLUMNS = {
         "needs_bot": "INTEGER NOT NULL DEFAULT 0",
         "joined_at": "TEXT",
         "probation": "INTEGER NOT NULL DEFAULT 0",
+        "history_at": "TEXT",
     },
     "jev_usage": {"source": "TEXT NOT NULL DEFAULT 'jev'"},
     "drafts": {
@@ -470,6 +520,7 @@ def migrate(path: Path) -> None:
     try:
         conn.execute("PRAGMA journal_mode = WAL")
         existing = {row["name"] for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+        chat_columns = {row["name"] for row in conn.execute("PRAGMA table_info(chats)")}
         conn.executescript(SCHEMA)
         _rebuild_chats(conn)
         # Requests for an invite link, replaced by requests to add the bot (bot_asks).
@@ -484,8 +535,23 @@ def migrate(path: Path) -> None:
             _keep_current_versions(conn)
         if "users" not in existing:
             _seed_users(conn)
+        if "chats" in existing and "history_at" not in chat_columns:
+            _seed_history(conn)
     finally:
         conn.close()
+
+
+def _seed_history(conn: sqlite3.Connection) -> None:
+    """Mark the chats the scraper read before `history_at` existed as read back BACKFILL_HOURS.
+
+    The scraper's backfill pulls the recent history of every joined_scraper chat at each start, so
+    those chats have it; the backfill of this very start sets the column again.
+    """
+    with transaction(conn):
+        conn.execute(
+            "UPDATE chats SET history_at = coalesce(joined_at, updated_at) "
+            "WHERE status = 'joined_scraper' AND history_at IS NULL"
+        )
 
 
 def _seed_users(conn: sqlite3.Connection) -> None:

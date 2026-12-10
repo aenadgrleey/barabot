@@ -44,3 +44,42 @@ def test_spend_command_prints_the_ledger_through_the_budget(tmp_path, monkeypatc
     # SubQ Snap's own price: 5 million tokens at $0.04
     assert "total $0.2000\n  jev $0.0000\n  subq $0.2000 of $1.00, active\n" in out
     assert "42  $0.2000  1 request(s)" in out
+
+
+def test_subscription_preview_prints_what_would_have_matched_and_sends_nothing(tmp_path, monkeypatch, capsys):
+    from datetime import UTC, datetime, timedelta
+
+    from barabot import __main__ as entry
+    from barabot.domains.bot import subscriptions
+
+    db = tmp_path / "barabot.sqlite"
+    migrate(db)
+    sub = subscriptions.save(db, user_id=42, author="сдаёт", query="квартира", chats=["@flats"]).id
+    date = (datetime.now(UTC) - timedelta(hours=1)).replace(microsecond=0).isoformat()
+    conn = connect(db)
+    conn.execute("UPDATE chats SET status = 'joined_scraper', chat_id = -1001, history_at = datetime('now')")
+    conn.execute("INSERT INTO messages (chat_id, msg_id, date, text) VALUES (-1001, 7, ?, 'Сдаю квартиру')", (date,))
+    conn.execute(
+        "INSERT INTO listings (chat_id, album, ref, rev, text, media, version, decided_version) "
+        "VALUES (-1001, 0, 7, 1, 'Сдаю квартиру', '[]', 1, 1)"
+    )
+    conn.close()
+    cfg = SimpleNamespace(
+        db_path=db,
+        media_dir=tmp_path / "media",
+        budget_usd=None,
+        decider=SimpleNamespace(name="mock", model=None, api_key=""),
+    )
+    monkeypatch.setattr(entry, "_load_config_or_exit", lambda: cfg)
+
+    assert entry.main(["subscription", "preview", str(sub), "--hours", "6"]) == 0
+
+    out = capsys.readouterr().out
+    assert "@flats (?): joined_scraper, history full" in out
+    assert "checked 1 of 1, 1 matched, 0 failed" in out
+    assert "MATCH" in out and "https://t.me/flats/7" in out
+    conn = connect(db)
+    assert conn.execute("SELECT count(*) FROM matches").fetchone()[0] == 0
+    assert conn.execute("SELECT count(*) FROM events").fetchone()[0] == 0
+    conn.close()
+    assert entry.main(["subscription", "preview", "999"]) == 1

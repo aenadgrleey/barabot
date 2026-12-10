@@ -63,6 +63,8 @@ from barabot.domains.processor.matching import (
     PhotosRejected,
     Subscription,
     is_transient,
+    merge_rounds,
+    photo_round,
 )
 
 log = logging.getLogger(__name__)
@@ -178,14 +180,13 @@ class ListingProcessor(DBOSConfiguredInstance):
                 if first is None:
                     return "budget exhausted"  # stays undecided; redecided once the limit is raised
                 decisions = first
-                pending = {d.subscription_id for d in decisions if d.needs_photos}
+                pending = photo_round(decisions)
                 photos = snapshot.photo_files()
                 if pending and photos:
                     retry = [s for s in subscriptions if s.id in pending]
                     second = await self.decide_photos(snapshot.text, retry, photos)
                     if second is not None:
-                        by_id = {d.subscription_id: d for d in second}
-                        decisions = [by_id.get(d.subscription_id, d) for d in decisions]
+                        decisions = merge_rounds(decisions, second)
         await self.save_decisions(key, version, decisions, revisions, snapshot)
         # In the workflow body, not a step: that makes the notify a child of this run.
         await self._notifier.enqueue(key, rev, version)

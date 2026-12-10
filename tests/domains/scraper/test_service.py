@@ -102,3 +102,51 @@ def test_empty_document_is_described_without_crashing():
     media = types.MessageMediaDocument(document=types.DocumentEmpty(id=7))
 
     assert service.describe_media(media) == [{"type": "MessageMediaDocument"}]
+
+
+def test_history_puller_reads_back_to_backfill_hours_and_marks_the_chat(tmp_path):
+    from datetime import UTC, datetime, timedelta
+
+    db = tmp_path / "barabot.sqlite"
+    migrate(db)
+    conn = connect(db)
+    with conn:
+        conn.execute(
+            "INSERT INTO chats (kind, value, chat_id, status) VALUES ('id', '-1000000000111', -1000000000111, 'joined_scraper')"
+        )
+    conn.close()
+    now = datetime.now(UTC)
+
+    def message(msg_id, hours_ago):
+        return types.Message(
+            id=msg_id, peer_id=types.PeerChannel(111), message=f"post {msg_id}", date=now - timedelta(hours=hours_ago)
+        )
+
+    class Client:
+        def __init__(self, fail=False):
+            self.fail = fail
+
+        async def iter_messages(self, chat_id):
+            assert chat_id == -1000000000111
+            for msg in (message(3, 1), message(2, 5), message(1, 30)):
+                if self.fail:
+                    raise RuntimeError("FLOOD")
+                yield msg
+
+    def history_at():
+        conn = connect(db)
+        try:
+            return conn.execute("SELECT history_at FROM chats").fetchone()[0]
+        finally:
+            conn.close()
+
+    cfg = SimpleNamespace(db_path=db, backfill_hours=24)
+    ingest = AsyncMock()
+    failed = service.HistoryPuller(cfg, Client(fail=True), ingest, None)  # pyright: ignore[reportArgumentType]
+    assert asyncio.run(failed.pull(-1000000000111)) == 0
+    assert history_at() is None
+
+    puller = service.HistoryPuller(cfg, Client(), ingest, None)  # pyright: ignore[reportArgumentType]
+    assert asyncio.run(puller.pull(-1000000000111)) == 2
+    assert [call.args[0].msg_id for call in ingest.save_message.await_args_list] == [3, 2]
+    assert history_at() is not None

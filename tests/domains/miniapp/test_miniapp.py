@@ -16,6 +16,7 @@ from barabot.domains.mcp.telegram_login import TelegramLogin
 from barabot.domains.miniapp import init_data
 from barabot.domains.miniapp.routes import PATH, build_app, page_url
 from tests.core.test_events import events_of
+from tests.domains.bot.test_preview import FakePreviews
 
 PUBLIC = "https://barabot.example"
 TOKEN = "777000:bot-secret"
@@ -272,7 +273,7 @@ def test_served_under_app_next_to_the_mcp_connector(db):
                     BarabotApi(db, surface="miniapp"), db, db.parent / "photos", TOKEN, Bot().link, BotLanguage(db)
                 ),
             ),
-            ("", mcp.build_app(db, login, Bot(), PUBLIC, port=8765)),
+            ("", mcp.build_app(db, login, Bot(), FakePreviews(db), PUBLIC, port=8765)),
         ]
     )
     with TestClient(app, base_url=PUBLIC, follow_redirects=False) as client:

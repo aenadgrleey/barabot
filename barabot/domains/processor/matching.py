@@ -10,7 +10,12 @@ whether the message fits its query. `ListingProcessor` talks only to the
 A subscription matches when its author role is at least AUTHOR_MIN and its
 query answer is "fits" with P(fits) at least FITS_MIN. "unclear" with a
 passing role means the text was not enough; the processor asks again with
-photos.
+photos (`photo_round`, `merge_rounds`). Previews replay listings with the
+same rule, see `replay.py`.
+
+A decider charges every request itself. The processor's requests are
+charged to the subscriptions they checked; a preview passes
+`preview_user`, and the request is charged to that user alone.
 
 A decider reports failures through the two exceptions below, so the
 processor never sees a provider's SDK errors:
@@ -89,12 +94,31 @@ class Decider(Protocol):
         ...
 
     async def decide(
-        self, text: str, subscriptions: Sequence[Subscription], photos: Sequence[Path] = ()
+        self,
+        text: str,
+        subscriptions: Sequence[Subscription],
+        photos: Sequence[Path] = (),
+        *,
+        preview_user: int | None = None,
     ) -> list[Decision]:
-        """One answer per subscription, in order. Raises DeciderUnavailable, PhotosRejected, BudgetExhausted."""
+        """One answer per subscription, in order. Raises DeciderUnavailable, PhotosRejected, BudgetExhausted.
+
+        `preview_user`: the request is a preview, paid by this user rather than the subscriptions.
+        """
         ...
 
     async def aclose(self) -> None: ...
+
+
+def photo_round(decisions: Sequence[Decision]) -> set[int]:
+    """The subscriptions whose text answer asks for the photos."""
+    return {d.subscription_id for d in decisions if d.needs_photos}
+
+
+def merge_rounds(first: Sequence[Decision], second: Sequence[Decision]) -> list[Decision]:
+    """The text answers, with the photo answers in place of the ones that asked for photos."""
+    by_id = {d.subscription_id: d for d in second}
+    return [by_id.get(d.subscription_id, d) for d in first]
 
 
 def is_transient(exc: BaseException) -> bool:
