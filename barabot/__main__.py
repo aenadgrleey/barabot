@@ -180,12 +180,20 @@ def _build_drafter(cfg: Config, budget: Budget) -> ModelDrafter:
     return ModelDrafter(model, budget)
 
 
+# The drafter's mimo cannot drive tools: on stage it called preview_subscription five times without
+# its query and ran out of rounds. deepseek-v4.1-flash previewed and proposed in three requests.
+AGENT_MODEL = "deepseek/deepseek-v4.1-flash-1017"
+
+
 def _build_agent_model(cfg: Config) -> OpenRouterModel:
     """The agent's model: the drafter's provider and key, with AGENT_MODEL, AGENT_REASONING and AGENT_MAX_TOKENS."""
     match cfg.drafter.name:
         case "openrouter":
             model = OpenRouterModel(
-                cfg.drafter.api_key, cfg.agent.model, reasoning=cfg.agent.reasoning, max_tokens=cfg.agent.max_tokens
+                cfg.drafter.api_key,
+                cfg.agent.model or AGENT_MODEL,
+                reasoning=cfg.agent.reasoning,
+                max_tokens=cfg.agent.max_tokens,
             )
         case name:  # config.load refuses any other name
             raise RuntimeError(f"No drafter named {name!r}")

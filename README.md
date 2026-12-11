@@ -90,8 +90,9 @@ DRAFTER=openrouter
 DRAFTER_MODEL=
 DRAFTER_REASONING=
 DRAFTER_MAX_TOKENS=
-# Optional, the bot's agent (agent mode), on the same provider and key. Each empty value is the provider's
-# default, as for the drafter: xiaomi/mimo-v2.6-flash, minimal reasoning, 2000 tokens per model request.
+# Optional, the bot's agent (agent mode), on the same provider and key. Empty AGENT_MODEL means
+# deepseek/deepseek-v4.1-flash-1017: mimo cannot drive the tools. The other empty values are the provider's
+# defaults, as for the drafter: minimal reasoning, 2000 tokens per model request.
 # The model must support tool calling, or every request fails.
 AGENT_MODEL=
 AGENT_REASONING=
