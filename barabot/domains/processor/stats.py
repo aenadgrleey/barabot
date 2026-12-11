@@ -5,7 +5,7 @@ reports what happened since the previous digest: messages stored,
 listings decided, each decider's requests (and how many carried photos),
 tokens and spend, the active decider's spend against its limit, then each user the spend was charged to, with their
 subscriptions, chats and matches, and what drafting new subscriptions
-in the bot and previews cost them.
+in the bot, the bot's agent and previews cost them.
 
 Spend comes from the injected `Budget`; messages, matches, subscriptions
 and chats it reads from the app database itself.
@@ -23,7 +23,7 @@ from pathlib import Path
 from barabot.core.chats import ref_from_row
 from barabot.core.db import connect
 from barabot.core.logs import notice
-from barabot.domains.budget import DRAFT, START, Budget, Charge, DeciderRequests, Mark, to_usd
+from barabot.domains.budget import AGENT, DRAFT, START, Budget, Charge, DeciderRequests, Mark, to_usd
 
 log = logging.getLogger(__name__)
 
@@ -172,10 +172,10 @@ def _user_lines(conn: sqlite3.Connection, charges: Sequence[Charge], since: _Mar
 
 
 def _outside_label(user_id: int | None, source: str | None) -> str:
-    """A user's spend outside any subscription: drafting new ones in the bot, or previews."""
+    """A user's spend outside any subscription: drafting new ones in the bot, the bot's agent, or previews."""
     if user_id is None:
         return "no subscription"
-    return "drafts" if source == DRAFT else "previews"
+    return {DRAFT: "drafts", AGENT: "agent"}.get(source or "", "previews")
 
 
 def _chat_label(row: sqlite3.Row) -> str:

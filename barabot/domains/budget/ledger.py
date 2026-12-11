@@ -18,8 +18,8 @@ subscriptions in the request pays two shares.
 Rows with `user_id` NULL hold spend recorded before the ledger existed.
 
 A request made for one user and no subscription yet, such as drafting a
-subscription in the bot, is one row with that user and subscription_id
-NULL.
+subscription in the bot or a turn of the bot's agent, is one row with
+that user and subscription_id NULL.
 
 A preview is a decider request too, logged in `jev_usage` under the
 decider's source, but the user who asked for it pays it whole, under the
@@ -31,6 +31,7 @@ Sources:
     subq     Subquadratic SubQ Snap, a decision-model request; request_id is jev_usage.id
     preview  a decision-model request for a user's preview; request_id is jev_usage.id
     draft    a model request that drafts a subscription; request_id is draft_usage.id
+    agent    a model request of the bot's agent (agent mode); request_id is agent_usage.id
 """
 
 from __future__ import annotations
@@ -45,6 +46,7 @@ SUBQ = "subq"
 DECIDERS = (JEV, SUBQ)
 PREVIEW = "preview"
 DRAFT = "draft"
+AGENT = "agent"
 
 
 def to_usd(nano: int) -> float:

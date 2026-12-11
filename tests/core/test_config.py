@@ -249,6 +249,19 @@ def test_drafter_provider_and_model_come_from_config(monkeypatch: pytest.MonkeyP
         config.load()
 
 
+def test_agent_model_comes_from_drafter_env_and_defaults_to_the_providers(monkeypatch: pytest.MonkeyPatch) -> None:
+    config, _ = _import_config(monkeypatch)
+    _set_valid_environment(monkeypatch, "prod")
+    assert config.load().agent == config.AgentConfig(model=None, reasoning=None, max_tokens=None)
+    monkeypatch.setenv("AGENT_MODEL", " google/gemini-3-flash ")
+    monkeypatch.setenv("AGENT_REASONING", "Low")
+    monkeypatch.setenv("AGENT_MAX_TOKENS", "4000")
+    assert config.load().agent == config.AgentConfig(model="google/gemini-3-flash", reasoning="low", max_tokens=4000)
+    monkeypatch.setenv("AGENT_MAX_TOKENS", "-1")
+    with pytest.raises(RuntimeError, match="AGENT_MAX_TOKENS must be a positive number"):
+        config.load()
+
+
 @pytest.mark.parametrize("url", ["https://barabot.example:8443", "https://barabot.example:443/"])
 def test_public_url_must_not_name_a_port(monkeypatch: pytest.MonkeyPatch, url: str) -> None:
     config, _ = _import_config(monkeypatch)

@@ -169,10 +169,14 @@ def db(tmp_path):
 
 
 def make_service(db, previews=None, client=None):
+    from tests.domains.agent.test_agent import make_agent
+
     client = client or Client()
     previews = previews or FakePreviews(db)
     cfg = SimpleNamespace(db_path=db, web=WebConfig("https://barabot.example", 8765))
-    service = BotService(cfg, SimpleNamespace(client=client), "https://barabot.example/app/", None, previews)  # pyright: ignore[reportArgumentType]
+    service = BotService(
+        cfg, SimpleNamespace(client=client), "https://barabot.example/app/", None, previews, make_agent(db)
+    )  # pyright: ignore[reportArgumentType]
     return service, client, previews
 
 
@@ -351,19 +355,6 @@ def test_why_needs_a_reply_to_a_listing_message(db):
     assert client.sent[-1] == EN.why_gone
 
 
-def test_a_plain_reply_to_a_listing_is_read_as_why_and_any_other_reply_gets_the_hint(db):
-    sub = add(db)
-    delivered(db, 55, [(sub, 0.9, "unclear", 0.4, 1)])
-    service, client, _ = make_service(db)
-
-    run(service.handle(USER, "почему это пришло?", reply_to=55))
-    assert client.sent[-1].endswith(
-        f'#{sub} did not match: the post doesn\'t say enough to tell whether it fits "квартира".'
-    )
-    run(service.handle(USER, "hello", reply_to=99))
-    assert client.sent[-1] == EN.hint
-
-
 # --- a preview that finished late -----------------------------------------
 
 
@@ -400,7 +391,7 @@ def test_a_late_preview_points_an_mcp_user_to_the_assistant_and_shows_a_bot_user
         USER,
         'The preview of "квартира" is ready: 1 of 1 posts would have matched. Ask your assistant to show it.',
     )
-    assert sender.sent[1][1].startswith("Preview of #")
+    assert sender.sent[1][1].startswith('Preview of "квартира", last 24 h')  # texts the bot's agent previewed
     assert [(e["surface"], e["name"], e["props"]) for e in events_of(db)] == [
         ("mcp", "preview.pointed", {"job": "j1", "matched": 1}),
         ("bot", "preview.pointed", {"job": "j1", "matched": 1}),

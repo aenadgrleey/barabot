@@ -10,15 +10,18 @@
     /why, as a reply      which of the user's subscriptions matched the
     to a listing message  listing and with what probabilities, read from
                           `deliveries` (the bot's message to the listing)
-                          and `matches` (the decisions on that version).
-                          A plain reply that no draft takes is read as /why.
+                          and `matches` (the decisions on that version),
+                          see barabot/domains/processor/explain.py. A plain
+                          reply goes to the bot's agent instead, with the
+                          post as context, see agent.py.
 
 Both answer in plain text within Telegram's 4096 characters: at most
 MAX_SHOWN listings, each a short snippet, its probabilities and its link.
 
 `PreviewPointer` is the `LateResult` of preview jobs: when a job finishes
-after its caller stopped waiting, a bot user gets the full answer, and an
-MCP user a pointer to ask their assistant, whose turn has ended.
+after its caller stopped waiting, a job the bot started (/preview, or the
+bot's agent) comes as the full answer, and an MCP user gets a pointer to
+ask their assistant, whose turn has ended.
 """
 
 from __future__ import annotations
@@ -26,18 +29,16 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
-import sqlite3
-from dataclasses import dataclass
 from pathlib import Path
 
 from barabot.core import events
-from barabot.core.db import connect
 from barabot.domains.bot import language
 from barabot.domains.bot.addsub import Screen
 from barabot.domains.bot.notifier import BotSender, Undeliverable
 from barabot.domains.bot.texts import Texts, texts
 from barabot.domains.bot.thinking import Drafts
-from barabot.domains.processor.matching import AUTHOR_MIN, FITS, FITS_MIN, UNCLEAR
+from barabot.domains.processor.explain import Check, Reason, delivered_checks
+from barabot.domains.processor.matching import AUTHOR_MIN, FITS_MIN
 from barabot.domains.processor.preview import DONE, RUNNING, PreviewJob, PreviewRefused, Previews
 from barabot.domains.processor.replay import DEFAULT_HOURS, ChatReport, History
 
@@ -56,7 +57,11 @@ def render_preview(job: PreviewJob, t: Texts) -> str:
     if job.status != DONE or job.result is None:
         return t.preview_error
     result = job.result
-    lines = [t.preview_title.format(id=job.subscription_id or "", hours=job.hours), ""]
+    if job.subscription_id is None:
+        title = t.preview_title_texts.format(query=job.wording.query, hours=job.hours)
+    else:
+        title = t.preview_title.format(id=job.subscription_id, hours=job.hours)
+    lines = [title, ""]
     if result.chats:
         lines += [t.preview_chats, *(_chat_line(chat, t) for chat in result.chats), ""]
     matched = result.matched
@@ -112,61 +117,6 @@ def _stage(job: PreviewJob, t: Texts) -> str:
 # --- /why -----------------------------------------------------------------
 
 
-@dataclass(frozen=True)
-class Check:
-    """One subscription of the user checked on the listing version a bot message shows."""
-
-    subscription_id: int
-    author: str
-    query: str
-    author_p: float
-    choice: str
-    p_fits: float
-    matched: bool
-    round: int
-    earlier_wording: bool  # decided on an older revision of the subscription's texts
-
-
-def checks(db_path: Path, user_id: int, message_id: int) -> list[Check] | None:
-    """The checks behind a bot message; None when the message is not a listing the bot sent this user."""
-    conn = connect(db_path)
-    try:
-        shown = conn.execute(
-            "SELECT chat_id, album, ref, version FROM deliveries WHERE user_id = ? AND bot_message_id = ?",
-            (user_id, message_id),
-        ).fetchone()
-        if shown is None:
-            return None
-        rows = conn.execute(
-            "SELECT m.subscription_id, m.author_p, m.choice, m.p_fits, m.matched, m.round, "
-            "m.subscription_revision, s.revision, coalesce(r.author, s.author) AS author, "
-            "coalesce(r.query, s.query) AS query FROM matches m "
-            "JOIN subscriptions s ON s.id = m.subscription_id "
-            "LEFT JOIN subscription_revisions r ON r.subscription_id = m.subscription_id "
-            "AND r.revision = m.subscription_revision "
-            "WHERE m.chat_id = ? AND m.album = ? AND m.ref = ? AND m.version = ? AND s.user_id = ? AND s.active = 1 "
-            "ORDER BY m.matched DESC, s.id",
-            (shown["chat_id"], shown["album"], shown["ref"], shown["version"], user_id),
-        ).fetchall()
-    finally:
-        conn.close()
-    return [_check(row) for row in rows]
-
-
-def _check(row: sqlite3.Row) -> Check:
-    return Check(
-        subscription_id=row["subscription_id"],
-        author=row["author"],
-        query=row["query"],
-        author_p=row["author_p"],
-        choice=row["choice"],
-        p_fits=row["p_fits"],
-        matched=bool(row["matched"]),
-        round=row["round"],
-        earlier_wording=row["subscription_revision"] != row["revision"],
-    )
-
-
 def render_why(found: list[Check], t: Texts) -> str:
     if not found:
         return t.why_gone
@@ -181,22 +131,27 @@ def render_why(found: list[Check], t: Texts) -> str:
             "author_min": AUTHOR_MIN,
             "fits_min": FITS_MIN,
         }
-        if check.matched:
-            line = t.why_matched.format(**values)
-        elif check.author_p < AUTHOR_MIN:
-            line = t.why_author_low.format(**values)
-        elif check.choice == UNCLEAR:
-            line = t.why_unclear.format(**values)
-        elif check.choice != FITS:
-            line = t.why_not_fits.format(**values)
-        else:
-            line = t.why_unsure.format(**values)
+        line = _why_line(check.reason, t).format(**values)
         if check.round == 2:
             line += t.why_photos
         if check.earlier_wording:
             line += t.why_old_wording
         lines.append(line)
     return _fit("\n\n".join(lines))
+
+
+def _why_line(reason: Reason, t: Texts) -> str:
+    match reason:
+        case "matched":
+            return t.why_matched
+        case "author_low":
+            return t.why_author_low
+        case "unclear":
+            return t.why_unclear
+        case "not_fits":
+            return t.why_not_fits
+        case "unsure":
+            return t.why_unsure
 
 
 # --- the flow -------------------------------------------------------------
@@ -236,18 +191,15 @@ class PreviewFlow:
             await self._screen.send(user_id, render_preview(job, t))
         await draft.close()
 
-    async def why(self, user_id: int, reply_to: int | None, *, plain: bool = False) -> bool:
-        """Answer /why, or a plain reply with `plain`; False when a plain reply is not to a listing message."""
+    async def why(self, user_id: int, reply_to: int | None) -> None:
+        """Answer /why, a reply to a listing message."""
         t = texts(await asyncio.to_thread(language.get, self._db_path, user_id))
         if reply_to is None:
             await self._screen.send(user_id, t.why_ask)
-            return True
+            return
         draft = self._drafts(user_id)
         await draft.step(t.step_post)
-        found = await asyncio.to_thread(checks, self._db_path, user_id, reply_to)
-        if found is None and plain:
-            await draft.close()
-            return False
+        found = await asyncio.to_thread(delivered_checks, self._db_path, user_id, reply_to)
         if found is None:
             await self._screen.send(user_id, t.why_unknown)
         else:
@@ -263,7 +215,6 @@ class PreviewFlow:
             matched=sum(check.matched for check in found or ()),
             checked=len(found or ()),
         )
-        return True
 
 
 class PreviewPointer:

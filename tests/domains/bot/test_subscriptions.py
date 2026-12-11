@@ -228,6 +228,7 @@ def test_start_points_the_menu_button_at_the_mini_app(tmp_path):
         "https://barabot.example/app/",
         drafter=None,  # pyright: ignore[reportArgumentType]
         previews=FakePreviews(cfg.db_path),
+        agent=None,  # pyright: ignore[reportArgumentType]
     )
     asyncio.run(service.start())
     menu, commands, russian = requests

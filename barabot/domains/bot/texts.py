@@ -20,7 +20,6 @@ class Texts:
 
     # service.py
     welcome: str
-    hint: str
     mcp: str  # HTML; {url} is the connector link
     error: str
     lang_ask: str
@@ -106,6 +105,7 @@ class Texts:
     preview_ask: str
     preview_refused: str  # {error}
     preview_title: str  # {id}, {hours}
+    preview_title_texts: str  # {query}, {hours}; a preview of texts that are not saved, started by the agent
     preview_chats: str
     chat_full: str  # {chat}, {since}
     chat_pulling: str  # {chat}
@@ -139,6 +139,28 @@ class Texts:
     why_photos: str
     why_old_wording: str
 
+    # agent.py: the agent's answers to plain messages, the changes it proposes and its thinking steps
+    agent_failed: str  # the model could not be reached or took too long
+    agent_round_cap: str  # the turn ran out of tool rounds without an answer
+    agent_empty: str  # the model answered nothing
+    agent_proposed: str  # the model proposed a change without a word
+    agent_add_title: str
+    agent_update_title: str  # {id}
+    agent_was: str  # {value}; the old value under a changed field
+    agent_none: str  # an author_not the change removes
+    agent_confirm_hint: str  # under a proposal
+    agent_cancelled: str
+    agent_change_failed: str  # {error}
+    step_agent_thinking: str
+    step_agent_subscriptions: str
+    step_agent_preview: str  # {chats}
+    step_agent_preview_saved: str  # {id}
+    step_agent_get_preview: str
+    step_agent_add: str
+    step_agent_update: str
+    step_agent_remove: str
+    step_agent_tool: str  # {tool}
+
 
 # /lang buttons name each language in itself.
 LANGUAGE_NAMES: dict[Lang, str] = {"en": "English", "ru": "Русский"}
@@ -159,6 +181,8 @@ EN = Texts(
         '"rent a 2-room flat in Prague up to 20 000 Kč, cats allowed". You don\'t have to pick keywords: '
         "I compare every listing with your description by meaning, not by matching words.\n\n"
         "A description is saved as a subscription. While it exists, new matching listings arrive in this chat.\n\n"
+        'You can also just write to me: "what am I subscribed to?", "stop sending me bikes", or reply to a '
+        'listing with "why did I get this?". I\'ll do it, and ask before I change anything.\n\n'
         "/addsub adds a subscription; the description can go right after it: /addsub buy a used road bike.\n"
         "/removesub removes one; add a word from it to find it, like /removesub bike.\n"
         "/preview 3 shows what subscription #3 would have found in the last day; /preview 3 48 looks back 48 hours.\n"
@@ -166,10 +190,6 @@ EN = Texts(
         "/mcp connects your AI assistant, so you can manage subscriptions by talking to it.\n"
         "/lang switches the language.\n\n"
         "The Subscriptions button opens the ones you have."
-    ),
-    hint=(
-        "To start a search, send /addsub and describe in your own words what you are looking for. "
-        "One message is enough: /addsub rent a 2-room flat in Prague up to 20 000 Kč."
     ),
     mcp=(
         "You can manage subscriptions by talking to your AI assistant. In Claude, open Settings &gt; Connectors "
@@ -283,6 +303,7 @@ EN = Texts(
     ),
     preview_refused="I can't preview that: {error}",
     preview_title="Preview of #{id}, last {hours} h",
+    preview_title_texts='Preview of "{query}", last {hours} h',
     preview_chats="Chats:",
     chat_full="• {chat}: read, posts since {since}",
     chat_pulling="• {chat}: just joined, still reading its recent posts",
@@ -321,6 +342,26 @@ EN = Texts(
     why_unsure='#{id} did not match: it fits "{query}" only {p_fits:.2f}, and needs {fits_min:.2f}.',
     why_photos=" I looked at the photos too.",
     why_old_wording=" That was an earlier wording of the subscription.",
+    agent_failed="Sorry, I can't answer right now. Please try again in a minute.",
+    agent_round_cap="Sorry, that took me too many steps. Try asking for one thing at a time.",
+    agent_empty="Sorry, I have no answer to that. Could you put it another way?",
+    agent_proposed="Here is what I'd change. Press Confirm to do it.",
+    agent_add_title="Add this subscription?",
+    agent_update_title="Change subscription #{id}?",
+    agent_was="was: {value}",
+    agent_none="none",
+    agent_confirm_hint="Nothing changes until you press Confirm.",
+    agent_cancelled="Cancelled. Nothing changed.",
+    agent_change_failed="Couldn't do it: {error}",
+    step_agent_thinking="Thinking",
+    step_agent_subscriptions="Reading your subscriptions",
+    step_agent_preview="Checking recent posts in {chats}",
+    step_agent_preview_saved="Checking recent posts for #{id}",
+    step_agent_get_preview="Looking up the preview",
+    step_agent_add="Preparing a subscription",
+    step_agent_update="Preparing the change",
+    step_agent_remove="Preparing the removal",
+    step_agent_tool="Using {tool}",
 )
 
 # Gender-neutral wording on purpose: the bot has no gender, so no "нашёл" or "оставил".
@@ -340,6 +381,8 @@ RU = Texts(
         "«сниму двушку в Праге до 20 000 Kč, чтобы пускали с котом». Ключевые слова подбирать не нужно: "
         "я сравниваю каждое объявление с вашим описанием по смыслу, а не по совпадению слов.\n\n"
         "Описание сохраняется как подписка. Пока она есть, новые подходящие объявления приходят в этот чат.\n\n"
+        "Можно и просто написать: «на что я подписан?», «не присылай больше велосипеды» или ответить на "
+        "объявление «почему это пришло?». Я сделаю, а перед любым изменением спрошу.\n\n"
         "/addsub добавляет подписку; описание можно написать сразу: /addsub куплю б/у шоссейный велосипед.\n"
         "/removesub удаляет подписку; чтобы найти её, добавьте слово из неё, например /removesub велосипед.\n"
         "/preview 3 показывает, что подписка №3 нашла бы за последние сутки; /preview 3 48 — за 48 часов.\n"
@@ -347,10 +390,6 @@ RU = Texts(
         "/mcp подключает ИИ-ассистента, чтобы управлять подписками в разговоре с ним.\n"
         "/lang переключает язык.\n\n"
         "Кнопка «Подписки» открывает ваши подписки."
-    ),
-    hint=(
-        "Чтобы начать поиск, отправьте /addsub и опишите своими словами, что ищете. "
-        "Можно одним сообщением: /addsub сниму двушку в Праге до 20 000 Kč."
     ),
     mcp=(
         "Подписками можно управлять в разговоре с ИИ-ассистентом. В Claude откройте Settings &gt; Connectors "
@@ -467,6 +506,7 @@ RU = Texts(
     ),
     preview_refused="Не получается показать: {error}",
     preview_title="Что нашла бы подписка №{id} за {hours} ч",
+    preview_title_texts="Что нашлось бы по «{query}» за {hours} ч",
     preview_chats="Чаты:",
     chat_full="• {chat}: читаю, объявления с {since}",
     chat_pulling="• {chat}: чат только что добавлен, читаю его недавние объявления",
@@ -505,6 +545,26 @@ RU = Texts(
     why_unsure="№{id} не подошла: подходит под «{query}» только на {p_fits:.2f}, нужно {fits_min:.2f}.",
     why_photos=" Фото тоже учитывались.",
     why_old_wording=" Это была прежняя формулировка подписки.",
+    agent_failed="Извините, сейчас не получается ответить. Попробуйте через минуту.",
+    agent_round_cap="Извините, это заняло слишком много шагов. Попробуйте просить по одному делу за раз.",
+    agent_empty="Извините, тут мне нечего ответить. Можно сформулировать иначе?",
+    agent_proposed="Вот предлагаемое изменение. Нажмите «Подтвердить», чтобы применить.",
+    agent_add_title="Добавить такую подписку?",
+    agent_update_title="Изменить подписку №{id}?",
+    agent_was="было: {value}",
+    agent_none="нет",
+    agent_confirm_hint="Ничего не изменится, пока вы не нажмёте «Подтвердить».",
+    agent_cancelled="Отменено. Ничего не изменилось.",
+    agent_change_failed="Не получилось: {error}",
+    step_agent_thinking="Думаю",
+    step_agent_subscriptions="Смотрю ваши подписки",
+    step_agent_preview="Проверяю недавние объявления в {chats}",
+    step_agent_preview_saved="Проверяю недавние объявления для подписки №{id}",
+    step_agent_get_preview="Смотрю результат проверки",
+    step_agent_add="Готовлю подписку",
+    step_agent_update="Готовлю изменение",
+    step_agent_remove="Готовлю удаление",
+    step_agent_tool="Использую {tool}",
 )
 
 _TEXTS: dict[Lang, Texts] = {"en": EN, "ru": RU}

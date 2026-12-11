@@ -83,3 +83,28 @@ def test_subscription_preview_prints_what_would_have_matched_and_sends_nothing(t
     assert conn.execute("SELECT count(*) FROM events").fetchone()[0] == 0
     conn.close()
     assert entry.main(["subscription", "preview", "999"]) == 1
+
+
+def test_agent_ask_parses_the_user_the_text_and_the_flags(monkeypatch):
+    import barabot.__main__ as main_module
+
+    seen = []
+
+    async def fake_ask(args):
+        seen.append((args.user, args.text, args.new, args.wait))
+        return 0
+
+    monkeypatch.setattr(main_module, "_agent_ask", fake_ask)
+    assert main_module.main(["agent", "ask", "--user", "42", "--new", "what am I subscribed to?"]) == 0
+    assert seen == [(42, "what am I subscribed to?", True, 90.0)]
+
+
+def test_agent_ask_never_sends_a_bot_message():
+    import asyncio
+
+    import pytest
+
+    from barabot.__main__ import _CliBot
+
+    with pytest.raises(RuntimeError, match="sends no bot messages"):
+        asyncio.run(_CliBot().send(42, "hi"))

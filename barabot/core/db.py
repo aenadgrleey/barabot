@@ -21,7 +21,10 @@ added with their first event. The `oauth_*` tables
 belong to the MCP connector. A `chats` row named by a folder link becomes
 `expanded`; the chats extracted from it are rows with `parent_id` set.
 `previews` holds preview jobs and their results, `preview_chats` the chats
-each one reads, see barabot/domains/processor/preview.py.
+each one reads, see barabot/domains/processor/preview.py. The bot's agent
+keeps each user's recent conversation in `agent_messages`, the changes it
+proposed in `agent_proposals` and its model requests in `agent_usage`,
+see barabot/domains/agent.
 
 A listing's identity is derived by the schema, not by Python. Each
 message row carries generated `listing_album` and `listing_ref` columns:
@@ -362,7 +365,8 @@ CREATE INDEX IF NOT EXISTS draft_turns_by_subscription ON draft_turns (subscript
 -- subscription it served, append-only.
 --   source      what was paid for: 'jev' or 'subq' (request_id is jev_usage.id),
 --               'preview' (a decider request for a user's preview; request_id is jev_usage.id,
---               subscription_id NULL), or 'draft' (request_id is draft_usage.id, subscription_id NULL)
+--               subscription_id NULL), 'draft' (request_id is draft_usage.id, subscription_id NULL),
+--               or 'agent' (request_id is agent_usage.id, subscription_id NULL)
 --   user_id     who it was spent on; NULL for spend from before the ledger
 --   nano_usd    the share in 1e-9 USD, priced when the row was written
 CREATE TABLE IF NOT EXISTS spend (
@@ -434,6 +438,44 @@ CREATE TABLE IF NOT EXISTS preview_chats (
 );
 CREATE INDEX IF NOT EXISTS preview_chats_by_chat ON preview_chats (chat);
 
+-- One row per request of the bot's agent to its model; nano_usd is what the provider reported.
+CREATE TABLE IF NOT EXISTS agent_usage (
+    id            INTEGER PRIMARY KEY,
+    at            TEXT    NOT NULL DEFAULT (datetime('now')),
+    user_id       INTEGER NOT NULL,
+    model         TEXT    NOT NULL,
+    input_tokens  INTEGER NOT NULL,
+    output_tokens INTEGER NOT NULL,
+    nano_usd      INTEGER NOT NULL
+);
+
+-- The bot agent's recent conversation with each user, one chat completions message per row
+-- (user, assistant with its tool calls, tool result), see barabot/domains/agent/history.py.
+-- Rows older than a day or beyond the newest few dozen are deleted as new ones come.
+CREATE TABLE IF NOT EXISTS agent_messages (
+    id      INTEGER PRIMARY KEY,
+    user_id INTEGER NOT NULL,
+    at      TEXT    NOT NULL DEFAULT (datetime('now')),
+    message TEXT    NOT NULL  -- JSON
+);
+CREATE INDEX IF NOT EXISTS agent_messages_by_user ON agent_messages (user_id, id);
+
+-- A change the bot's agent proposed: a call of a tool that is not read-only, held until the user
+-- presses Confirm or Cancel on message_id. Only the user's newest proposal acts, and only for a day.
+--   status  pending | confirmed | cancelled | superseded (a newer proposal came)
+CREATE TABLE IF NOT EXISTS agent_proposals (
+    id         INTEGER PRIMARY KEY,
+    user_id    INTEGER NOT NULL,
+    tool       TEXT    NOT NULL,
+    arguments  TEXT    NOT NULL,  -- JSON object, exactly what Confirm calls the tool with
+    message_id INTEGER,
+    status     TEXT    NOT NULL DEFAULT 'pending'
+               CHECK (status IN ('pending', 'confirmed', 'cancelled', 'superseded')),
+    created_at TEXT    NOT NULL DEFAULT (datetime('now')),
+    decided_at TEXT
+);
+CREATE INDEX IF NOT EXISTS agent_proposals_by_user ON agent_proposals (user_id, id);
+
 -- Everyone who ever acted, one row per Telegram user. events.insert adds the
 -- row with the user's first event; barabot/domains/bot/new_users.py announces it.
 --   first_seen_at  UTC; for a user from before this table, their earliest trace
@@ -451,6 +493,9 @@ _USER_TRACES = (
     ("subscriptions", "created_at"),
     ("draft_turns", "at"),
     ("draft_usage", "at"),
+    ("agent_usage", "at"),
+    ("agent_messages", "at"),
+    ("agent_proposals", "created_at"),
     ("previews", "created_at"),
     ("spend", "at"),
     ("drafts", "updated_at"),

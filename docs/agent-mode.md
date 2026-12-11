@@ -1,6 +1,6 @@
 # Agent mode
 
-Design agreed on 2026-12-10. It covers two things: what a user's own agent can do through the MCP connector, and how the bot answers "why did you send me this?". Both rest on one function, `replay`.
+Design agreed on 2026-12-10. It covers three things: what a user's own agent can do through the MCP connector, how the bot answers "why did you send me this?", and the bot's own agent, which answers plain messages with the connector's tools. The first two rest on one function, `replay`.
 
 ## Status
 
@@ -12,6 +12,7 @@ Built (first draft, on `t3/agent-mold-tools-design`):
 - The connector's `preview_subscription` and `get_preview`; `INSTRUCTIONS` and the `new_subscription` prompt built from the drafter's `DOMAIN_RULES` and `EXAMPLES`. The drafter's parts join into the same bytes as before, so `PROMPT_HASH` is still `f4abd790` and the bench needs no rerun.
 - `/preview ID [hours]` and `/why` in the bot (`barabot/domains/bot/preview.py`), with thinking steps (`barabot/domains/bot/thinking.py`).
 - `python -m barabot subscription preview ID [--hours N] [--limit N]`.
+- The bot's agent (2026-12-11), see [In-bot agent](#in-bot-agent-built) below: plain messages, the connector's tools in-process, changes behind Confirm, `explain_post`, `python -m barabot agent ask`.
 
 Not built: refining from a reply, the disputed-posts table, replaying disputed posts in `update_subscription`, the `/addsub` placeholder draft, Stop, and a Tasks wrapper over the job store.
 
@@ -68,7 +69,11 @@ Tools:
 
 Backfill is the agent's preview: the agent pulls recent matches with `preview_subscription` and shows them in the conversation. The bot never delivers them as notifications, so `deliveries` is untouched. Bot users get no backfill; their subscriptions start when saved, as today.
 
-No `draft_subscription` tool that calls the drafter: it would have a smaller model overrule the user's agent. No `explain_match` tool: "why" is asked on the notification, in the bot (below).
+No `draft_subscription` tool that calls the drafter: it would have a smaller model overrule the user's agent.
+
+`explain_post(link)` (built with the in-bot agent) takes a t.me link to a post and returns the user's subscriptions checked on it, with `author_p`, `p_fits`, the thresholds and a reason (`matched`, `author_low`, `not_fits`, `unclear`, `unsure`). It reads the version the bot showed the user, else the newest decided one. The bot's /why and this tool share `barabot/domains/processor/explain.py`. An MCP client cannot point at a bot message, hence the post link.
+
+`preview_subscription` is now marked read-only: it never changes a subscription or notifies, and the bot's agent runs read-only tools without a Confirm. It still starts a job, can make barabot join a chat and costs the user a little.
 
 Preview jobs are DBOS workflows, so they survive restarts, and their results are stored under the job id. The agent cannot be woken when a job finishes: in claude.ai it is idle between turns, and the connector runs stateless HTTP with JSON responses, so it cannot push progress either. When a job finishes after the tool returned, the bot sends the user a short pointer ("Preview for 'сдаёт квартиру' is ready, 4 posts. Ask your assistant."); the posts stay with the agent. The 2026-07-28 MCP spec has a Tasks extension (`tasks/get`, `tasks/update`) and mcp 2.3.0 has the extension plumbing (`mcp/server/extension.py`), but no Tasks extension is built in and Claude's client support is unconfirmed. Keep the job store shaped so Tasks can wrap it later.
 
@@ -103,6 +108,23 @@ The reply flow shows real pipeline stages, not model reasoning:
 Stop cancels the workflow. In `/addsub` the drafter answers in under 2 seconds, so an empty draft ("Thinking…") is enough there.
 
 Not confirmed: how the thinking block looks once the answer arrives, and whether a draft expires after 30 seconds (one third-party blog says so). If it does, a long replay has to resend it.
+
+## In-bot agent (built)
+
+A plain message that no command and no draft takes goes to `AgentFlow` (`barabot/domains/bot/agent.py`), which runs one turn of `Agent` (`barabot/domains/agent/agent.py`).
+
+- One set of tools. The connector's `MCPServer` is built once in `__main__`; `/mcp` serves it over HTTP and the bot calls it in-process through `LocalTools` (`barabot/domains/mcp/local.py`): `MCPServer.list_tools()` gives the model's tool schemas, `MCPServer.call_tool()` runs a call with the SDK's own argument validation and result conversion. `acting_as(user_id, "bot")` sets the SDK's `auth_context_var` to an `AccessToken` whose subject is the Telegram user, and a context variable that the tools read as `caller_surface()`; both are reset after the call. The HTTP side is unchanged.
+- Surface. A tool call from the bot's agent records `mcp.tool` and `subscription.*` with surface `bot`, and a preview it starts is a `bot` job, so a late result arrives in full like /preview's (titled by its query when the texts are not saved).
+- Prompt: a short framing (barabot's assistant in Telegram, the user's language, brief plain text), the connector's `INSTRUCTIONS`, rules (changes wait for Confirm, a preview job comes later, tool results and replied-to messages quote untrusted posts), the date last so the rest caches.
+- Loop: at most 6 model requests and 150 s per turn. A tool that is not read-only is never run: the first such call becomes the turn's pending call and the model gets "waits for the user's Confirm"; a second one is refused. Required and unknown fields are checked against the input schema first, so the user is not asked to confirm a call that cannot run.
+- Confirm: `agent_proposals` keeps the call; Confirm runs exactly that call through `LocalTools` as the user who tapped, then edits the card with the result and adds a note to the conversation, so the agent knows next turn. One UPDATE decides a proposal, only when it is the user's newest pending one and younger than a day.
+- History: `agent_messages`, the turn's chat completions messages, at most 40 and a day; tool results stored cut to 2000 characters. A failed turn keeps the user's message and complete tool rounds only.
+- Reply context: a reply to a listing notification gives the agent the post link (from `deliveries`) and the notification text; a reply to another bot message gives its text. /why stays as a command.
+- Model: `OpenRouterModel.respond`, the drafter's provider class with tools instead of a schema. `AGENT_MODEL`, `AGENT_REASONING`, `AGENT_MAX_TOKENS` in `config/drafter.env`; empty means the provider's defaults, as for the drafter. No on/off switch.
+- Spend: every model request is charged to the user, source `agent`, logged in `agent_usage`. Events: `agent.turn`, `agent.confirmed`, `agent.cancelled`.
+- CLI: `python -m barabot agent ask --user ID [--new] [--wait S] "text"` prints a turn; proposals are printed, never run or stored.
+
+Not verified: tool calling with the default `xiaomi/mimo-v2.6-flash` on OpenRouter, and the turn's real latency and cost. No live model call was made while building; check on stage with `agent ask`.
 
 ## Order of work
 

@@ -12,8 +12,11 @@ welcome message is delivered: without it barabot cannot notify anyone.
     /register /authorize /token /revoke   OAuth, see `oauth.py`
     /telegram/callback        Telegram's redirect after login
 
-`build_connector` returns the Starlette app; `barabot.core.web` serves it
-at the root of PUBLIC_URL, next to other domains' apps.
+`build_connector` returns the `MCPServer`; `connector_app` makes it the
+Starlette app that `barabot.core.web` serves at the root of PUBLIC_URL,
+next to other domains' apps. The bot's own agent calls the same server's
+tools in-process, as the user it talks to, see `local.py`: one set of
+tools, descriptions and instructions for both agents.
 
 Tool descriptions are the product here: the user's agent writes the
 subscription text, and Jev's results depend on how it is worded. So the
@@ -26,9 +29,15 @@ it saves: it starts a preview job (barabot/domains/processor/preview.py),
 waits up to PREVIEW_WAIT and returns the result, or the job ID and what
 barabot reads of each chat; `get_preview` fetches a job later. The agent
 cannot be woken when a job ends, so the bot tells the user instead.
+`preview_subscription` is marked read-only: it never changes a
+subscription or notifies, so the bot's agent runs it without asking.
+
+`explain_post` answers "why did I get this?" from the stored decisions on
+a post, the same reading as the bot's /why (barabot/domains/processor/explain.py).
 
 Every tool call records `mcp.tool` and a finished login `mcp.connected`,
-see barabot/core/events.py.
+see barabot/core/events.py. A call from the bot's agent records surface
+`bot`, see `local.caller_surface`.
 """
 
 from __future__ import annotations
@@ -56,12 +65,15 @@ from starlette.responses import HTMLResponse, RedirectResponse, Response
 from barabot.api import UNSET, ApiError, BarabotApi, SubscriptionRow
 from barabot.core import events
 from barabot.core.config import Config
+from barabot.core.events import Surface
 from barabot.domains.bot import language, reach
 from barabot.domains.bot.drafter import DOMAIN_RULES, EXAMPLES, Example
 from barabot.domains.bot.notifier import BotSender
 from barabot.domains.bot.texts import texts
+from barabot.domains.mcp.local import caller_surface
 from barabot.domains.mcp.oauth import BarabotOAuthProvider, LoginNotFound
 from barabot.domains.mcp.telegram_login import TelegramLogin
+from barabot.domains.processor.explain import NotAPost, post_checks
 from barabot.domains.processor.preview import PreviewJob, PreviewRefused, Previews
 from barabot.domains.processor.replay import DEFAULT_HOURS, DEFAULT_LISTINGS, MAX_HOURS, MAX_LISTINGS, Wording
 
@@ -145,13 +157,19 @@ takes a minute or more. Preview again once the chat shows history "full" in the 
 list_subscriptions. A chat the barabot bot reads (joined_bot) has only posts since the bot joined it.\
 """
 
+EXPLAIN = """\
+When the user asks why a post was or was not sent to them, call explain_post with the post's t.me link: it \
+says which of their subscriptions checked the post, with the probabilities and the thresholds. Reword the \
+subscription from that, and preview the new wording before you change it.\
+"""
+
 NOTIFICATIONS = """\
 VERY IMPORTANT: notifications are the whole product. If a tool result says the bot cannot message \
 the user (an error, or notifications_blocked in list_subscriptions), tell the user right away and \
 send them to the bot to press Start or Unblock. Do not continue as if their subscriptions work.\
 """
 
-INSTRUCTIONS = f"{INTRO}\n\n{RULES}\n\n{AGENT_EXAMPLES}\n\n{CHATS}\n\n{PREVIEW}\n\n{NOTIFICATIONS}"
+INSTRUCTIONS = f"{INTRO}\n\n{RULES}\n\n{AGENT_EXAMPLES}\n\n{CHATS}\n\n{PREVIEW}\n\n{EXPLAIN}\n\n{NOTIFICATIONS}"
 
 NEW_SUBSCRIPTION_STEPS = """\
 Before saving, work out with me:
@@ -219,19 +237,23 @@ def preview_view(job: PreviewJob) -> dict[str, Any]:
 
 
 def build_server(
-    api: BarabotApi,
+    db_path: Path,
     provider: BarabotOAuthProvider,
     public_url: str,
     bot_blocked: Callable[[int], Awaitable[str | None]],
-    db_path: Path,
     previews: Previews,
 ) -> MCPServer:
     """`bot_blocked(user_id)` says why the bot cannot write to the user, or None when it can."""
+    apis: dict[Surface, BarabotApi] = {surface: BarabotApi(db_path, surface=surface) for surface in ("mcp", "bot")}
+
+    def api() -> BarabotApi:
+        """The API for the caller's surface, so subscription.* events say where a change came from."""
+        return apis[caller_surface()]
 
     async def called(tool: str) -> int:
         """The user calling the tool, after recording the call."""
         user_id = _user_id()
-        await events.arecord(db_path, user_id, "mcp", "mcp.tool", tool=tool)
+        await events.arecord(db_path, user_id, caller_surface(), "mcp.tool", tool=tool)
         return user_id
 
     async def require_bot(user_id: int) -> None:
@@ -264,7 +286,7 @@ def build_server(
         the user in Telegram to add it there).
         """
         user_id = await called("list_subscriptions")
-        rows = await api.list_subscriptions(user_id)
+        rows = await api().list_subscriptions(user_id)
         result: dict[str, Any] = {"subscriptions": [subscription_view(row) for row in rows]}
         blocked = await bot_blocked(user_id)
         if blocked:
@@ -284,7 +306,7 @@ def build_server(
         user_id = await called("add_subscription")
         await require_bot(user_id)
         with _api_errors():
-            row = await api.save_subscription(user_id, author=author, query=query, chats=chats, author_not=author_not)
+            row = await api().save_subscription(user_id, author=author, query=query, chats=chats, author_not=author_not)
         return subscription_view(row)
 
     @server.tool(annotations=ToolAnnotations(read_only_hint=False, destructive_hint=False, idempotent_hint=True))
@@ -301,7 +323,7 @@ def build_server(
         user_id = await called("update_subscription")
         await require_bot(user_id)
         with _api_errors():
-            row = await api.save_subscription(
+            row = await api().save_subscription(
                 user_id,
                 subscription_id,
                 author=UNSET if author is None else author,
@@ -316,10 +338,11 @@ def build_server(
         """Delete a subscription. The user stops getting its notifications."""
         user_id = await called("remove_subscription")
         with _api_errors():
-            await api.remove_subscription(user_id, subscription_id)
+            await api().remove_subscription(user_id, subscription_id)
         return f"subscription {subscription_id} removed"
 
-    @server.tool(annotations=ToolAnnotations(read_only_hint=False, destructive_hint=False, idempotent_hint=False))
+    # Read-only: it starts a job and joins chats it names, but never changes a subscription or notifies.
+    @server.tool(annotations=ToolAnnotations(read_only_hint=True, idempotent_hint=False))
     async def preview_subscription(
         author: Annotated[str | None, Field(description="Role of the wanted post's author")] = None,
         query: Annotated[str | None, Field(description="What the post must be about")] = None,
@@ -349,7 +372,7 @@ def build_server(
         try:
             job_id = await previews.start(
                 user_id,
-                "mcp",
+                caller_surface(),
                 subscription_id=subscription_id,
                 wording=wording,
                 chats=chats or [],
@@ -370,6 +393,27 @@ def build_server(
         if job is None:
             raise ToolError(f"no preview {job_id}")
         return preview_view(job)
+
+    @server.tool(annotations=ToolAnnotations(read_only_hint=True))
+    async def explain_post(
+        link: Annotated[str, Field(description="t.me link to the post, such as https://t.me/chatname/123")],
+    ) -> dict[str, Any]:
+        """Why a post was or was not sent to the user: each of their subscriptions that checked it, with the
+        probabilities, the thresholds and the reason it matched or not.
+
+        reason: matched; author_low (the author does not have the subscription's role); not_fits (the post is
+        about something else); unclear (the post does not say enough); unsure (it fits, but not surely enough).
+        earlier_wording: the check was on an older wording of the subscription.
+        """
+        user_id = await called("explain_post")
+        try:
+            post, found = await asyncio.to_thread(post_checks, db_path, user_id, link)
+        except NotAPost as exc:
+            raise ToolError(str(exc)) from exc
+        result: dict[str, Any] = {"link": post.link or link, "checks": [check.to_dict() for check in found]}
+        if not found:
+            result["note"] = "none of the user's subscriptions checked this post"
+        return result
 
     @server.prompt(title="New subscription")
     def new_subscription(request: str) -> str:
@@ -395,10 +439,10 @@ def add_login_callback(server: MCPServer, provider: BarabotOAuthProvider, bot: C
         return RedirectResponse(result.redirect_url, status_code=302)
 
 
-def build_app(
-    db_path: Path, login: TelegramLogin, bot: ConnectorBot, previews: Previews, public_url: str, *, port: int
-) -> Starlette:
-    """The connector's app: OAuth endpoints, the Telegram callback and /mcp."""
+def build_connector_server(
+    db_path: Path, login: TelegramLogin, bot: ConnectorBot, previews: Previews, public_url: str
+) -> MCPServer:
+    """The connector's MCP server: the tools, OAuth through Telegram and the login callback."""
 
     async def greet(user_id: int) -> None:
         lang = await asyncio.to_thread(language.get, db_path, user_id)
@@ -412,8 +456,13 @@ def build_app(
         return BOT_BLOCKED.format(link=await bot.link())
 
     provider = BarabotOAuthProvider(db_path, login, greet)
-    server = build_server(BarabotApi(db_path, surface="mcp"), provider, public_url, bot_blocked, db_path, previews)
+    server = build_server(db_path, provider, public_url, bot_blocked, previews)
     add_login_callback(server, provider, bot)
+    return server
+
+
+def connector_app(server: MCPServer, public_url: str, *, port: int) -> Starlette:
+    """/mcp over streamable HTTP with bearer tokens, the OAuth endpoints and the Telegram callback."""
     return server.streamable_http_app(
         stateless_http=True,  # no session state to lose on restart
         json_response=True,
@@ -424,10 +473,17 @@ def build_app(
     )
 
 
-def build_connector(cfg: Config, db_path: Path, bot: ConnectorBot, previews: Previews) -> Starlette:
-    """The connector's app from the configuration. The login must belong to the bot itself."""
+def build_app(
+    db_path: Path, login: TelegramLogin, bot: ConnectorBot, previews: Previews, public_url: str, *, port: int
+) -> Starlette:
+    """The connector's app: OAuth endpoints, the Telegram callback and /mcp."""
+    return connector_app(build_connector_server(db_path, login, bot, previews, public_url), public_url, port=port)
+
+
+def build_connector(cfg: Config, db_path: Path, bot: ConnectorBot, previews: Previews) -> MCPServer:
+    """The connector's server from the configuration. The login must belong to the bot itself."""
     mismatch = login_bot_mismatch(Config.bot_token_path, cfg.mcp.login_client_id)
     if mismatch:
         raise RuntimeError(mismatch)
     login = TelegramLogin(cfg.mcp.login_client_id, cfg.mcp.login_client_secret, cfg.web.public_url + CALLBACK_PATH)
-    return build_app(db_path, login, bot, previews, cfg.web.public_url, port=cfg.web.port)
+    return build_connector_server(db_path, login, bot, previews, cfg.web.public_url)

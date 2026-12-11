@@ -210,6 +210,7 @@ def test_full_flow_logs_in_through_telegram_and_manages_own_subscriptions(client
         "remove_subscription",
         "preview_subscription",
         "get_preview",
+        "explain_post",
     }
 
     added = call_tool(
@@ -400,9 +401,9 @@ def test_every_tool_declares_whether_it_writes(client):
         assert tools[name]["destructiveHint"] is False
     assert tools["remove_subscription"]["destructiveHint"] is True
     assert tools["get_preview"]["readOnlyHint"] is True
-    # A preview may make barabot join a chat and costs the user, so it is not read-only.
-    assert tools["preview_subscription"]["readOnlyHint"] is False
-    assert tools["preview_subscription"]["destructiveHint"] is False
+    # A preview never changes a subscription or notifies, so the bot's agent runs it without a Confirm.
+    assert tools["preview_subscription"]["readOnlyHint"] is True
+    assert tools["explain_post"]["readOnlyHint"] is True
 
 
 def test_preview_tools_start_jobs_for_the_caller_and_show_only_their_own(client, db, previews):
@@ -476,3 +477,50 @@ def test_the_instructions_carry_the_drafters_rules_and_examples():
     prompt = new_subscription_prompt("ищу велосипед {not a placeholder}")
     assert prompt.startswith("Help me set up a Barabot subscription for this: ищу велосипед {not a placeholder}")
     assert "preview_subscription" in prompt and DOMAIN_RULES[0].strip() in prompt
+
+
+def test_explain_post_reads_the_users_checks_on_a_post_link(client, db):
+    from barabot.core.db import connect as db_connect
+    from barabot.core.db import transaction
+
+    _, tokens, _, _ = connect(client)
+    access = tokens["access_token"]
+    chat = -1001234567890
+    mine = subscriptions.save(db, user_id=USER_ID, author="сдаёт квартиру", query="квартира", chats=["@flats"]).id
+    low = subscriptions.save(db, user_id=USER_ID, author="сдаёт комнату", query="комната", chats=["@flats"]).id
+    theirs = subscriptions.save(db, user_id=7, author="сдаёт", query="квартира", chats=["@flats"]).id
+    conn = db_connect(db)
+    try:
+        with transaction(conn):
+            conn.execute("UPDATE chats SET chat_id = ? WHERE value = 'flats'", (chat,))
+            conn.execute(
+                "INSERT INTO messages (chat_id, msg_id, date, text) VALUES (?, 10, '2026-12-10', 'x')", (chat,)
+            )
+            for sub, author_p, matched in ((mine, 0.82, 1), (low, 0.3, 0), (theirs, 0.9, 1)):
+                conn.execute(
+                    "INSERT INTO matches (chat_id, album, ref, version, subscription_id, author_p, choice, confidence, "
+                    "round, matched, p_fits) VALUES (?, 0, 10, 1, ?, ?, 'fits', 0.9, 1, ?, 0.91)",
+                    (chat, sub, author_p, matched),
+                )
+    finally:
+        conn.close()
+
+    found = call_tool(client, access, "explain_post", {"link": "https://t.me/Flats/10?single"})["structuredContent"]
+
+    assert found["link"] == "https://t.me/flats/10"
+    assert [(c["subscription_id"], c["matched"], c["reason"]) for c in found["checks"]] == [
+        (mine, True, "matched"),
+        (low, False, "author_low"),
+    ]
+    assert found["checks"][0]["author_min"] == 0.6 and found["checks"][0]["fits_min"] == 0.65
+    by_id = call_tool(client, access, "explain_post", {"link": "t.me/c/1234567890/10"})["structuredContent"]
+    assert [c["subscription_id"] for c in by_id["checks"]] == [mine, low]
+
+    for link, error in (
+        ("https://example.com/1", "not a link to a Telegram post"),
+        ("https://t.me/unknownchat/10", "barabot does not read that chat"),
+        ("https://t.me/flats/11", "barabot has no such post"),
+    ):
+        result = call_tool(client, access, "explain_post", {"link": link})
+        assert result["isError"] is True and error in result["content"][0]["text"]
+    assert [e["props"]["tool"] for e in events_of(db, USER_ID) if e["name"] == "mcp.tool"] == ["explain_post"] * 5

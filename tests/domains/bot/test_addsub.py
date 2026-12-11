@@ -48,6 +48,7 @@ from barabot.domains.bot.service import LANG_PREFIX, BotService
 from barabot.domains.bot.texts import EN, RU
 from barabot.domains.budget import JEV, Budget, BudgetExhausted
 from tests.core.test_events import events_of
+from tests.domains.agent.test_agent import make_agent
 from tests.domains.bot.test_preview import FakePreviews
 
 USER = 42
@@ -788,6 +789,7 @@ def make_service(db, *answers):
         "https://barabot.example/app/",
         FakeDrafter(*answers),
         FakePreviews(db),
+        make_agent(db),
     )
     return service, client
 
@@ -803,7 +805,7 @@ def test_start_welcomes_and_clears_the_unreachable_mark(db):
 def test_commands_and_text_are_routed(db):
     service, client = make_service(db, FLAT)
     run(service.handle(USER, "a flat please"))
-    assert client.sent[-1] == EN.hint
+    assert client.sent[-1] == "(fake answer)"  # no draft: the agent answers
     run(service.handle(USER, "/mcp"))
     assert "<code>https://barabot.example/mcp</code>" in client.sent[-1]
     run(service.handle(USER, "/start addsub"))
@@ -824,10 +826,10 @@ def test_commands_text_and_language_are_events(db):
     commands = [
         (e["name"], e["props"].get("command"), e["props"].get("arg"), e["props"].get("payload"))
         for e in events_of(db)
-        if e["name"] in ("bot.text", "bot.command")
+        if e["name"] in ("agent.turn", "bot.command")
     ]
     assert commands == [
-        ("bot.text", None, None, None),
+        ("agent.turn", None, None, None),
         ("bot.command", "start", False, None),
         ("bot.command", "start", True, "addsub"),
         ("bot.command", "other", True, None),
@@ -935,7 +937,7 @@ def test_lang_with_an_argument_switches_and_sticks(db):
     assert client.sent[-1] == RU.lang_set
     assert menu_text(client) == [RU.menu_button]
     run(service.handle(USER, "flat", "en"))
-    assert client.sent[-1] == RU.hint
+    assert client.sent[-1] == "(fake answer)"
     run(service.handle(USER, "/addsub", "en"))
     assert client.sent[-1] == RU.ask
 

@@ -16,6 +16,9 @@ short while; the job goes on without them.
       finish                    store the result; says whether the caller is gone
       point                     only then: the bot tells the user it is ready
 
+`abandon` fails a job without its workflow; only `agent ask`, which runs
+jobs on a DBOS that dies with it, needs that.
+
 A chat a preview names but no subscription does is joined all the same:
 the joiner takes the chats of waiting previews, see
 barabot/domains/scraper/joiner.py, and reads their history right after
@@ -228,6 +231,10 @@ class PreviewJobs(DBOSConfiguredInstance):
             if time.monotonic() >= deadline:
                 return await asyncio.to_thread(self._detach, job_id, user_id)
             await asyncio.sleep(WAIT_POLL)
+
+    async def abandon(self, job_id: str, reason: str) -> None:
+        """Fail a job whose workflow will not go on, such as one `agent ask` started and then exited."""
+        await asyncio.to_thread(self._finish, job_id, reason)
 
     @DBOS.workflow()
     async def run(self, job_id: str) -> str:

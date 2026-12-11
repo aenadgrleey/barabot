@@ -171,9 +171,11 @@ def test_jobs_belong_to_their_user(tmp_path, db):
                 await jobs.start(USER, "mcp", **kwargs)
             refused.append(str(error.value))
         job_id = await jobs.start(7, "mcp", subscription_id=theirs)
-        return refused, await jobs.get(USER, job_id), await jobs.wait(USER, job_id, 0.1), await jobs.get(7, job_id)
+        mine, waited = await jobs.get(USER, job_id), await jobs.wait(USER, job_id, 0.1)
+        # Let the job finish before DBOS shuts down, or its workflow outlives the launch.
+        return refused, mine, waited, await jobs.wait(7, job_id, 10.0)
 
-    refused, mine, waited, own = run(tmp_path, db, scenario)
+    refused, mine, waited, own = run(tmp_path, db, scenario, max_wait=0.4)
 
     assert refused[0] == f"no subscription {theirs}"
     assert "not a Telegram chat" in refused[1]

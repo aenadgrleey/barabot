@@ -11,13 +11,16 @@ subscription or draft session:
                    by `session`, the same value as the draft.* events carry
     spend          what each user cost
     previews       every preview job, its texts and its result
+    agent_*        the bot agent's recent conversations, proposals and model
+                   requests, kept for a day (the requests for good)
 
 A row:
 
     at               UTC, 'YYYY-MM-DD HH:MM:SS.SSS', so SQLite date functions
                      work on it and events in one second keep their order
     user_id          the Telegram user who acted
-    surface          bot | mcp | miniapp
+    surface          bot | mcp | miniapp; the bot's agent is the bot, also when it
+                     calls the connector's tools in-process
     name             one of EVENTS
     subscription_id  the subscription the action is about, when there is one
     props            JSON object, the event's details as EVENTS lists them
@@ -66,8 +69,11 @@ EVENTS: dict[str, str] = {
         "arg (text came after it), payload (only on a start deep link: addsub, editsub or other)"
     ),
     "bot.picked": "The user chose chats with the chat picker's buttons. props: chats (how many came)",
-    "bot.text": "A message that is not a command and no draft takes; the bot answers with the /addsub hint",
-    "bot.stale_button": "A tap on a button that no longer acts. props: flow (addsub or removesub)",
+    "bot.text": (
+        "A message that is not a command and no draft takes; the bot answered with the /addsub hint. "
+        "Not recorded since agent mode, which takes such messages: see agent.turn"
+    ),
+    "bot.stale_button": "A tap on a button that no longer acts. props: flow (addsub, removesub or agent)",
     "bot.blocked": "The bot could not write to the user: they blocked it or never pressed Start",
     "bot.unblocked": "The bot reached the user again after bot.blocked",
     "language.chosen": "The user picked the bot's language. props: lang (en or ru)",
@@ -100,7 +106,7 @@ EVENTS: dict[str, str] = {
         "an event per owner. props: subscriptions (theirs naming it)"
     ),
     "why.answered": (
-        "/why, or a plain reply to a listing message, answered which subscriptions matched it. "
+        "/why answered which subscriptions matched a listing message (before agent mode, a plain reply too). "
         "props: found (the reply was to a listing message the bot sent), matched (the user's subscriptions "
         "that matched that version), checked (theirs that were checked on it)"
     ),
@@ -108,7 +114,8 @@ EVENTS: dict[str, str] = {
     "removesub.picked": "A subscription tapped in the /removesub list; the confirmation is shown",
     "removesub.kept": "Cancel on a /removesub confirmation",
     "removesub.closed": "Cancel on the /removesub list",
-    # Previews, see barabot/domains/processor/preview.py and replay.py; surface bot (/preview) or mcp.
+    # Previews, see barabot/domains/processor/preview.py and replay.py; surface bot (/preview or the bot's agent)
+    # or mcp.
     "preview.started": (
         "A preview job started. props: job, saved (true: a saved subscription's texts, which the event names), "
         "chats (chats it reads), hours, limit (most listings it checks)"
@@ -122,12 +129,25 @@ EVENTS: dict[str, str] = {
     "preview.pointed": (
         "A preview finished after its caller stopped waiting, and the bot told the user. props: job, matched"
     ),
+    # The bot's agent, see barabot/domains/agent and barabot/domains/bot/agent.py.
+    "agent.turn": (
+        "The agent answered a message that no command and no draft took. props: rounds (model requests), "
+        "tools (the tools it called, in order; a tool that waits for Confirm included), outcome (answered, "
+        "proposed: a change waits for Confirm, round_cap: it ran out of tool rounds, failed: the model could not "
+        "be reached or the turn timed out), reply (the message replied to a bot message), cli (run from "
+        "`python -m barabot agent ask`)"
+    ),
+    "agent.confirmed": (
+        "Confirm on a change the agent proposed; the bot ran the tool. props: tool, ok (the tool succeeded)"
+    ),
+    "agent.cancelled": "Cancel on a change the agent proposed. props: tool",
     # MCP.
     "mcp.connected": "The user finished the connector's Telegram login",
     "mcp.tool": (
-        "A tool call, before it runs; subscription.* tells whether a write went through. props: tool "
-        "(list_subscriptions, add_subscription, update_subscription, remove_subscription, preview_subscription "
-        "or get_preview)"
+        "A tool call, before it runs; subscription.* tells whether a write went through. Surface mcp: a user's "
+        "own agent over /mcp; surface bot: the bot's agent, in-process. props: tool (list_subscriptions, "
+        "add_subscription, update_subscription, remove_subscription, preview_subscription, get_preview or "
+        "explain_post)"
     ),
     # The Mini App.
     "miniapp.opened": "The Mini App loaded the user's subscriptions, on open and on every refresh",

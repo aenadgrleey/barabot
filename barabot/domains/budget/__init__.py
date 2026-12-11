@@ -11,9 +11,10 @@ from barabot.domains.budget.budget import (
     Mark,
     UserSpend,
 )
-from barabot.domains.budget.ledger import DRAFT, JEV, PREVIEW, SUBQ, to_usd
+from barabot.domains.budget.ledger import AGENT, DRAFT, JEV, PREVIEW, SUBQ, to_usd
 
 __all__ = [
+    "AGENT",
     "DRAFT",
     "JEV",
     "PREVIEW",

@@ -19,12 +19,14 @@ Every private message goes through `_on_message`, which routes it:
     /lang [en|ru]     switch between English and Russian; without an
                       argument, buttons for both
     other text        the user's /addsub or /editsub draft, if they have one;
-                      otherwise a reply to a listing message is read as /why
+                      otherwise the agent, with the message it replies to,
+                      see `agent.py`
 
-Commands stay available to every user, including a future agent mode:
-the agent would take the text that no command and no draft claims, where
-the hint to send /addsub is now. Button taps with the `addsub:` prefix go
-to the flow, `rmsub:` taps to /removesub, `lang:` taps to /lang.
+Commands stay available to every user in agent mode: the agent only takes
+the text that no command and no draft claims. Button taps with the
+`addsub:` prefix go to the flow, `rmsub:` taps to /removesub, `agent:`
+taps (Confirm and Cancel on a change the agent proposed) to the agent
+flow, `lang:` taps to /lang.
 
 The bot answers in the user's language, see `language.py`. Every message
 carries the user's Telegram language, which the bot follows until /lang.
@@ -77,6 +79,7 @@ from telethon.tl.types import (
 from barabot.api import BarabotApi
 from barabot.core.config import Config
 from barabot.core.events import arecord
+from barabot.domains.agent.agent import Agent
 from barabot.domains.bot import language, reach
 from barabot.domains.bot.addsub import (
     PICK_CHANNEL,
@@ -91,6 +94,8 @@ from barabot.domains.bot.addsub import (
     Style,
     WebApp,
 )
+from barabot.domains.bot.agent import PREFIX as AGENT_PREFIX
+from barabot.domains.bot.agent import AgentFlow
 from barabot.domains.bot.client import TelethonSender
 from barabot.domains.bot.drafter import Drafter
 from barabot.domains.bot.language import LANGS, Lang
@@ -266,15 +271,19 @@ class TelethonScreen:
 
 
 class BotService:
-    def __init__(self, cfg: Config, bot: TelethonSender, menu_url: str, drafter: Drafter, previews: Previews) -> None:
+    def __init__(
+        self, cfg: Config, bot: TelethonSender, menu_url: str, drafter: Drafter, previews: Previews, agent: Agent
+    ) -> None:
         self.cfg = cfg
         self.client = bot.client
         self._menu_url = menu_url
         self._screen = TelethonScreen(bot)
         api = BarabotApi(cfg.db_path, surface="bot")
+        drafts = telethon_drafts(self.client)
         self.addsub = AddSubFlow(cfg.db_path, api, drafter, self._screen, menu_url)
         self.removesub = RemoveSubFlow(cfg.db_path, api, self._screen, menu_url)
-        self.preview = PreviewFlow(cfg.db_path, previews, self._screen, telethon_drafts(self.client))
+        self.preview = PreviewFlow(cfg.db_path, previews, self._screen, drafts)
+        self.agent = AgentFlow(cfg.db_path, agent, self._screen, drafts, api)
 
     async def start(self) -> None:
         token = self.cfg.bot_token_path.read_text(encoding="utf-8").strip()
@@ -288,6 +297,9 @@ class BotService:
         self.client.add_event_handler(
             self._on_remove_button,
             events.CallbackQuery(data=re.compile(re.escape(REMOVE_PREFIX.encode()) + b".*")),
+        )
+        self.client.add_event_handler(
+            self._on_agent_button, events.CallbackQuery(data=re.compile(re.escape(AGENT_PREFIX.encode()) + b".*"))
         )
         self.client.add_event_handler(
             self._on_lang_button, events.CallbackQuery(data=re.compile(re.escape(LANG_PREFIX.encode()) + b".*"))
@@ -331,7 +343,12 @@ class BotService:
         try:
             sender = await event.get_sender()
             reply_to = event.message.reply_to_msg_id if event.message else None
-            await self.handle(user_id, text, getattr(sender, "lang_code", None), reply_to)
+            replied = None
+            if reply_to is not None and _COMMAND.match(text) is None:
+                # The agent reads the bot message the user replies to; the user's own messages it knows already.
+                message = await event.get_reply_message()
+                replied = message.raw_text if message is not None and message.out else None
+            await self.handle(user_id, text, getattr(sender, "lang_code", None), reply_to, replied)
         except Exception:
             log.exception("Could not handle a message from user %d", user_id)
 
@@ -347,19 +364,22 @@ class BotService:
         except Exception:
             log.exception("Could not handle the chats picked by user %d", user_id)
 
-    async def handle(self, user_id: int, text: str, lang_code: str | None = None, reply_to: int | None = None) -> None:
+    async def handle(
+        self,
+        user_id: int,
+        text: str,
+        lang_code: str | None = None,
+        reply_to: int | None = None,
+        replied: str | None = None,
+    ) -> None:
         """One private message. `lang_code` is the user's Telegram language, when Telegram sent it;
-        `reply_to` the message it replies to."""
+        `reply_to` the message it replies to, and `replied` that message's text when the bot wrote it."""
         lang = await self.follow_telegram(user_id, lang_code)
         t = texts(lang)
         command = _COMMAND.match(text)
         if command is None:
-            if await self.addsub.on_text(user_id, text):
-                return
-            if reply_to is not None and await self.preview.why(user_id, reply_to, plain=True):
-                return
-            await self._record(user_id, "bot.text")
-            await self._send(user_id, t.hint)
+            if not await self.addsub.on_text(user_id, text):
+                await self.agent.on_text(user_id, text, reply_to, replied)
             return
         name, rest = command.group(1).lower(), (command.group(2) or "").strip()
         edit = _EDIT_START.fullmatch(rest) if name == "start" else None
@@ -459,6 +479,16 @@ class BotService:
             await event.answer(notice or None)
         except Exception:
             log.exception("Could not handle a /removesub button from user %s", event.sender_id)
+            await event.answer(await self._error_text(event.sender_id))
+
+    async def _on_agent_button(self, event: events.CallbackQuery.Event) -> None:
+        if event.sender_id is None or event.message_id is None:
+            return
+        try:
+            notice = await self.agent.on_button(event.sender_id, event.message_id, event.data.decode())
+            await event.answer(notice or None)
+        except Exception:
+            log.exception("Could not handle an agent button from user %s", event.sender_id)
             await event.answer(await self._error_text(event.sender_id))
 
     async def _on_lang_button(self, event: events.CallbackQuery.Event) -> None:

@@ -40,7 +40,7 @@ Set `TELEGRAM_BACKEND` in `config/.env`. An exported environment variable takes 
 | `config/processor.env` | The key of the decision model that matches subscriptions: `TYPESAFE_API_KEY` for Jev, the default, or `SUBQ_API_KEY` with `DECIDER=subq` for SubQ Snap |
 | `config/web.env` | Web server for the MCP connector and the Mini App: `PUBLIC_URL`, `WEB_PORT`. Required |
 | `config/mcp.env` | MCP connector login: `TELEGRAM_LOGIN_CLIENT_ID`, `TELEGRAM_LOGIN_CLIENT_SECRET`. Required |
-| `config/drafter.env` | The model that drafts subscriptions in the bot: `DRAFTER`, `DRAFTER_MODEL`, `DRAFTER_REASONING`, `DRAFTER_MAX_TOKENS` and the provider's key. Required |
+| `config/drafter.env` | The model that drafts subscriptions in the bot: `DRAFTER`, `DRAFTER_MODEL`, `DRAFTER_REASONING`, `DRAFTER_MAX_TOKENS` and the provider's key; the bot's [agent](#agent-mode): `AGENT_MODEL`, `AGENT_REASONING`, `AGENT_MAX_TOKENS`. Required |
 | `config/bot.token` | Verified BotFather token |
 | `config/bot.session` | The bot's Telethon session, created on first start |
 
@@ -90,6 +90,12 @@ DRAFTER=openrouter
 DRAFTER_MODEL=
 DRAFTER_REASONING=
 DRAFTER_MAX_TOKENS=
+# Optional, the bot's agent (agent mode), on the same provider and key. Each empty value is the provider's
+# default, as for the drafter: xiaomi/mimo-v2.6-flash, minimal reasoning, 2000 tokens per model request.
+# The model must support tool calling, or every request fails.
+AGENT_MODEL=
+AGENT_REASONING=
+AGENT_MAX_TOKENS=
 ```
 
 Barabot does not start without the provider's key. A new provider is a `Model` class in `drafter/`, a name and its key in `DRAFTER_KEYS` in `core/config.py`, and a case in `_build_drafter` in `__main__.py`.
@@ -105,15 +111,33 @@ A preview is a job, a DBOS workflow in [preview.py](barabot/domains/processor/pr
 In the bot ([preview.py](barabot/domains/bot/preview.py)):
 
 - `/preview ID [hours]` previews the user's subscription and answers with each chat, how many posts were checked in the window, and the ones that would have matched with their snippet, link, `author_p` and `p_fits`.
-- `/why`, as a reply to a listing message, finds the listing through `deliveries.bot_message_id` and the user's subscriptions checked on that version through `matches`, and says in plain words which one matched and with what probabilities, or why the others did not. A plain reply to a listing message that no draft takes is read the same way.
+- `/why`, as a reply to a listing message, finds the listing through `deliveries.bot_message_id` and the user's subscriptions checked on that version through `matches`, and says in plain words which one matched and with what probabilities, or why the others did not ([explain.py](barabot/domains/processor/explain.py), shared with the connector's `explain_post`). A plain reply goes to the [agent](#agent-mode) with the post as context.
 
 While they work, both show their real stages ("Finding the subscription", "Checking 12 of 40 posts") as a thinking block in a rich message draft ([thinking.py](barabot/domains/bot/thinking.py)): Telethon's `InputSendMessageRichMessageDraftAction` with a `PageBlockThinking`, sent through `messages.setTyping`, private chats only. If Telegram refuses a draft, the command answers without it and the first refusal logs a warning.
 
 Every decider request of a preview is charged to its user, see [Spend](#spend). `python -m barabot subscription preview ID` runs the same replay synchronously for an admin and prints it, charging the subscription's owner and sending nothing.
 
+## Agent mode
+
+A plain message to the bot that is not a command and that no `/addsub` or `/editsub` draft takes goes to the bot's agent: "find me a 2-room flat in Novi Sad under 600€ in @nsbaraholka", "what am I subscribed to?", "stop sending me bikes", "show what would have matched yesterday". Commands work as before.
+
+The agent ([barabot/domains/agent](barabot/domains/agent)) is a small tool-calling loop over the model in `AGENT_MODEL`, at most 6 model requests and 150 seconds a turn. Its tools are the [MCP connector](#mcp-connector)'s own: the bot calls the same `MCPServer` in-process ([local.py](barabot/domains/mcp/local.py)) with `MCPServer.list_tools()` and `MCPServer.call_tool()`, as the Telegram user it talks to (the SDK's auth context variable holds an `AccessToken` with that user as subject, for the call only). Its prompt is a short framing, the connector's `INSTRUCTIONS` and the date, so a change to a tool, its description or the instructions reaches a user's own agent and this one alike. Post texts in tool results are marked untrusted in the prompt. The user's recent conversation is kept in `agent_messages`, at most 40 messages and a day, so follow-ups such as "and in @another_chat too" work.
+
+Changes wait for the user. A tool that is not read-only (`add_subscription`, `update_subscription`, `remove_subscription`) never runs in the loop: the call is kept in `agent_proposals` and the bot shows it as a card, the new subscription or what changes from what, with Confirm and Cancel. Confirm runs exactly the stored call through the same in-process path, as the user who tapped; only the user's newest proposal acts, for a day. The model learns the outcome in its next turn. Read-only tools (`list_subscriptions`, `preview_subscription`, `get_preview`, `explain_post`) run directly. While a turn runs, the bot shows its tool calls as thinking steps ("Reading your subscriptions", "Checking recent posts in @flats"). A preview the agent starts that outlasts its 20-second wait comes later as a bot message with the full result, like `/preview`'s. A reply to a listing notification gives the agent the post's link and the notification's text, so "why did I get this?" reaches `explain_post`. A provider failure or a timeout gets a short apology in the user's language.
+
+Every model request is charged to the user under the `agent` spend source, see [Spend](#spend). Events: `agent.turn` (rounds, tools called, outcome), `agent.confirmed`, `agent.cancelled`; the agent's tool calls record `mcp.tool` and `subscription.*` with surface `bot`.
+
+To try it on the server without Telegram:
+
+```bash
+python -m barabot agent ask --user 123456789 "what am I subscribed to?"   # --new forgets the conversation first
+```
+
+It runs one turn with the real model as that user and prints each model request, tool call with its arguments and result, a proposed change (never run, never stored) and the answer. It sends no bot message, uses and extends the user's stored conversation, and charges the user like the bot. A preview runs on a DBOS of its own in a temporary system database, so the command never touches the service's workflows; one still going after `--wait` seconds (90) is marked failed.
+
 ## Spend
 
-Every decider request, Jev or SubQ, is charged to the users whose subscriptions it checked, in the `spend` table. One request checks a listing against every subscription of its chat, so its cost is split equally between those subscriptions; a user with two of them pays two shares. Amounts are nano-dollars priced when the request is made at the decider's price per million input tokens, set in code ($0.042 for Jev, $0.04 for SubQ Snap), so a new price does not reprice history. `DECIDER_BUDGET_USD` limits what the active decider has spent, so each model counts its own spend; the digest and `python -m barabot spend` show each decider separately, and the hourly digest lists every user charged in the hour with their subscriptions and chats. One `Budget` instance, built in `__main__`, is injected into everything that pays or reports on spend. Requests from before the ledger are charged to no user on the first start. Each `/addsub` drafting request, about $0.0002, is charged to its user with the cost the drafter's provider reports, source `draft` and no subscription; the digest lists it as the user's drafts. It has no limit, and `DECIDER_BUDGET_USD` does not count it. A [preview](#previews)'s decider requests are logged in `jev_usage` like any other and charged whole to the user who asked, source `preview` and no subscription; the digest lists them as the user's previews. They count toward their decider's spend and its `DECIDER_BUDGET_USD`, and a preview stops when the limit is reached. The mock decider is free. See [barabot/domains/budget](barabot/domains/budget).
+Every decider request, Jev or SubQ, is charged to the users whose subscriptions it checked, in the `spend` table. One request checks a listing against every subscription of its chat, so its cost is split equally between those subscriptions; a user with two of them pays two shares. Amounts are nano-dollars priced when the request is made at the decider's price per million input tokens, set in code ($0.042 for Jev, $0.04 for SubQ Snap), so a new price does not reprice history. `DECIDER_BUDGET_USD` limits what the active decider has spent, so each model counts its own spend; the digest and `python -m barabot spend` show each decider separately, and the hourly digest lists every user charged in the hour with their subscriptions and chats. One `Budget` instance, built in `__main__`, is injected into everything that pays or reports on spend. Requests from before the ledger are charged to no user on the first start. Each `/addsub` drafting request, about $0.0002, is charged to its user with the cost the drafter's provider reports, source `draft` and no subscription; the digest lists it as the user's drafts. It has no limit, and `DECIDER_BUDGET_USD` does not count it. The [agent](#agent-mode)'s model requests are charged the same way, logged in `agent_usage` with source `agent`, and the digest lists them as the user's agent. A [preview](#previews)'s decider requests are logged in `jev_usage` like any other and charged whole to the user who asked, source `preview` and no subscription; the digest lists them as the user's previews. They count toward their decider's spend and its `DECIDER_BUDGET_USD`, and a preview stops when the limit is reached. The mock decider is free. See [barabot/domains/budget](barabot/domains/budget).
 
 ```bash
 python -m barabot spend --days 7    # total, per day and per user
@@ -121,7 +145,7 @@ python -m barabot spend --days 7    # total, per day and per user
 
 ## Usage events
 
-Every user action lands in the `events` table, kept forever, for analytics: commands and each step of `/addsub` and `/removesub`, subscriptions created, changed and removed on any surface, previews started, replayed and pointed to, `/why` answers, MCP tool calls and logins, Mini App opens, language picks, and the bot losing or regaining a user. A row has the time in UTC with milliseconds, the Telegram user, the surface (`bot`, `mcp` or `miniapp`), the event name, the subscription when there is one, and JSON props. Events never store what the user typed: draft events carry the `/addsub` session, which joins them to `draft_turns`. The catalog of names and props, and what each means, is `EVENTS` in [barabot/core/events.py](barabot/core/events.py); recording an unknown name raises. A failed write only logs a warning, so it never breaks the action.
+Every user action lands in the `events` table, kept forever, for analytics: commands and each step of `/addsub` and `/removesub`, subscriptions created, changed and removed on any surface, previews started, replayed and pointed to, `/why` answers, agent turns and the changes users confirm or cancel, MCP tool calls and logins, Mini App opens, language picks, and the bot losing or regaining a user. A row has the time in UTC with milliseconds, the Telegram user, the surface (`bot`, `mcp` or `miniapp`; the bot's agent is `bot`), the event name, the subscription when there is one, and JSON props. Events never store what the user typed: draft events carry the `/addsub` session, which joins them to `draft_turns`. The catalog of names and props, and what each means, is `EVENTS` in [barabot/core/events.py](barabot/core/events.py); recording an unknown name raises. A failed write only logs a warning, so it never breaks the action.
 
 A user's first event also adds their row to `users`. Every five minutes `NewUsersReporter` logs how many people came at `notice`, which aenaut-notify forwards to Telegram, for example `3 new user(s): bot 2, mcp 1; 57 in total`. The surface is the one of each person's first event. A period without arrivals logs nothing. Users who were in the database before the table existed are not announced.
 
@@ -150,7 +174,7 @@ Barabot does not start without this file; `run --check` prints `web=<url>`. An i
 
 ## MCP connector
 
-Users can manage subscriptions from their own agent. Barabot serves a remote MCP server at `<PUBLIC_URL>/mcp` with tools to list, add, update and remove subscriptions over `BarabotApi`, and two for [previews](#previews): `preview_subscription` takes texts and chats, or a saved `subscription_id`, with `hours` and `limit`; it returns the result when the job finishes within 20 seconds, otherwise the job ID and what barabot reads of each chat, and `get_preview(job_id)` fetches it later, for the calling user only. The server's instructions and its `new_subscription` prompt are built from the bot drafter's own rules and examples, so a fix found on the drafter's bench reaches agents too; the connector adds only what is its own: chats, preview before add, preview again once a chat is read, and that notifications are the whole product. The user adds that URL as a connector in Claude or another MCP client with OAuth and logs in with Telegram once. Barabot is the OAuth server for the client; Telegram's [OpenID Connect login](https://core.telegram.org/bots/telegram-login) tells it who the user is. The login asks for `telegram:bot_access`, so the bot can send listings without `/start`, and the bot greets the user right after the login. The code is in [barabot/domains/mcp](barabot/domains/mcp).
+Users can manage subscriptions from their own agent. Barabot serves a remote MCP server at `<PUBLIC_URL>/mcp` with tools to list, add, update and remove subscriptions over `BarabotApi`, `explain_post(link)`, which says which of the user's subscriptions checked a post and how surely, and two for [previews](#previews): `preview_subscription` takes texts and chats, or a saved `subscription_id`, with `hours` and `limit`; it returns the result when the job finishes within 20 seconds, otherwise the job ID and what barabot reads of each chat, and `get_preview(job_id)` fetches it later, for the calling user only. The server's instructions and its `new_subscription` prompt are built from the bot drafter's own rules and examples, so a fix found on the drafter's bench reaches agents too; the connector adds only what is its own: chats, preview before add, preview again once a chat is read, and that notifications are the whole product. The bot's own [agent](#agent-mode) uses the same server, tools and instructions in-process. The user adds that URL as a connector in Claude or another MCP client with OAuth and logs in with Telegram once. Barabot is the OAuth server for the client; Telegram's [OpenID Connect login](https://core.telegram.org/bots/telegram-login) tells it who the user is. The login asks for `telegram:bot_access`, so the bot can send listings without `/start`, and the bot greets the user right after the login. The code is in [barabot/domains/mcp](barabot/domains/mcp).
 
 Setup:
 
@@ -231,7 +255,7 @@ Port 443 of each name is one installation's, and claude.ai only connects to MCP 
 | --- | --- |
 | `.env` | `BARABOT_ENV=develop`, `TELEGRAM_BACKEND=tgmux` (unused), `MIRROR_FROM=/opt/barabot`, `DECIDER=mock`, `BACKFILL_HOURS` |
 | `telegram.env`, `processor.env` | Copies of prod's: the same Telegram application, and the decider key for trying a real decider with `DECIDER=jev` |
-| `drafter.env` | An OpenRouter key for `/addsub` |
+| `drafter.env` | An OpenRouter key for `/addsub` and the agent |
 | `web.env` | `PUBLIC_URL=https://barabot-stage.ilish-leaffish.ts.net`, `WEB_PORT=8766` |
 | `mcp.env` | The debug bot's Login Widget client ID and secret from @BotFather, with `https://barabot-stage.ilish-leaffish.ts.net/telegram/callback` in its Allowed URLs |
 | `bot.token` | The debug bot, written by `python -m barabot bot auth <token>` |

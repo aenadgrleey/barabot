@@ -100,6 +100,16 @@ class DrafterConfig:
     api_key: str  # OPENROUTER_API_KEY for openrouter
 
 
+@dataclass(frozen=True)
+class AgentConfig:
+    """The bot's agent, which answers plain messages, from config/drafter.env. It uses the drafter's provider and
+    key; empty values are the provider's defaults, as for the drafter."""
+
+    model: str | None  # AGENT_MODEL
+    reasoning: str | None  # AGENT_REASONING
+    max_tokens: int | None  # AGENT_MAX_TOKENS: output tokens per model request, reasoning included
+
+
 DRAFTER_KEYS = {"openrouter": "OPENROUTER_API_KEY"}
 REASONING_EFFORTS = ("none", "minimal", "low", "medium", "high")
 
@@ -157,22 +167,38 @@ def _mcp() -> McpConfig:
     )
 
 
+def _reasoning(name: str) -> str | None:
+    reasoning = os.getenv(name, "").strip().lower() or None
+    if reasoning is not None and reasoning not in REASONING_EFFORTS:
+        raise RuntimeError(f"{name} must be one of {', '.join(REASONING_EFFORTS)}, got {reasoning!r}")
+    return reasoning
+
+
+def _max_tokens(name: str) -> int | None:
+    raw = os.getenv(name, "").strip()
+    if raw and not (raw.isdigit() and int(raw) > 0):
+        raise RuntimeError(f"{name} must be a positive number, got {raw!r}")
+    return int(raw) if raw else None
+
+
 def _drafter() -> DrafterConfig:
     name = os.getenv("DRAFTER", "").strip() or "openrouter"
     if name not in DRAFTER_KEYS:
         raise RuntimeError(f"DRAFTER must be one of {', '.join(DRAFTER_KEYS)}, got {name!r}")
-    reasoning = os.getenv("DRAFTER_REASONING", "").strip().lower() or None
-    if reasoning is not None and reasoning not in REASONING_EFFORTS:
-        raise RuntimeError(f"DRAFTER_REASONING must be one of {', '.join(REASONING_EFFORTS)}, got {reasoning!r}")
-    raw_max_tokens = os.getenv("DRAFTER_MAX_TOKENS", "").strip()
-    if raw_max_tokens and not (raw_max_tokens.isdigit() and int(raw_max_tokens) > 0):
-        raise RuntimeError(f"DRAFTER_MAX_TOKENS must be a positive number, got {raw_max_tokens!r}")
     return DrafterConfig(
         name=name,
         model=os.getenv("DRAFTER_MODEL", "").strip() or None,
-        reasoning=reasoning,
-        max_tokens=int(raw_max_tokens) if raw_max_tokens else None,
+        reasoning=_reasoning("DRAFTER_REASONING"),
+        max_tokens=_max_tokens("DRAFTER_MAX_TOKENS"),
         api_key=_file_value(DRAFTER_KEYS[name], "drafter.env", "Adding subscriptions in the bot"),
+    )
+
+
+def _agent() -> AgentConfig:
+    return AgentConfig(
+        model=os.getenv("AGENT_MODEL", "").strip() or None,
+        reasoning=_reasoning("AGENT_REASONING"),
+        max_tokens=_max_tokens("AGENT_MAX_TOKENS"),
     )
 
 
@@ -192,6 +218,7 @@ class Config:
     web: WebConfig
     mcp: McpConfig
     drafter: DrafterConfig
+    agent: AgentConfig
     # MIRROR_FROM: root of the installation whose database the mirror scraper reads; None reads Telegram
     mirror_from: Path | None = None
 
@@ -270,5 +297,6 @@ def load() -> Config:
         web=_web(),
         mcp=_mcp(),
         drafter=_drafter(),
+        agent=_agent(),
         mirror_from=_mirror(environment),
     )

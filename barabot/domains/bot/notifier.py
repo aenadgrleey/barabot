@@ -65,10 +65,11 @@ from typing import Protocol
 from dbos import DBOS, DBOSConfiguredInstance, Queue, SetWorkflowID
 from dbos._error import DBOSMaxStepRetriesExceeded
 
-from barabot.core.chats import READ_SQL, message_link
+from barabot.core.chats import READ_SQL
 from barabot.core.db import ListingKey, connect, transaction
 from barabot.domains.bot import language, reach
 from barabot.domains.bot.texts import Texts, texts
+from barabot.domains.processor.explain import listing_link
 
 log = logging.getLogger(__name__)
 
@@ -242,7 +243,7 @@ class Notifier(DBOSConfiguredInstance):
             if state is None or (shown is None and _before_join(conn, key)):
                 return None
             # A deleted post has nothing left to preview.
-            link = None if state == REMOVED else _link(conn, key)
+            link = None if state == REMOVED else listing_link(conn, key)
             t = texts(language.read(conn, user_id))
         finally:
             conn.close()
@@ -278,18 +279,3 @@ def _before_join(conn: sqlite3.Connection, key: ListingKey) -> bool:
         (key.chat_id, *key),
     ).fetchone()
     return bool(row and row[0])
-
-
-def _link(conn: sqlite3.Connection, key: ListingKey) -> str | None:
-    """Link to the listing's first live message, by username when the chat has a public one."""
-    msg = conn.execute(
-        "SELECT min(msg_id) AS msg_id FROM messages "
-        "WHERE chat_id = ? AND listing_album = ? AND listing_ref = ? AND deleted = 0",
-        key,
-    ).fetchone()
-    if msg is None or msg["msg_id"] is None:
-        return None
-    chat = conn.execute(
-        "SELECT value FROM chats WHERE chat_id = ? AND kind = 'username' ORDER BY id LIMIT 1", (key.chat_id,)
-    ).fetchone()
-    return message_link(key.chat_id, msg["msg_id"], chat["value"] if chat else None)

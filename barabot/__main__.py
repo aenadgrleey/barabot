@@ -33,9 +33,11 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import json
 import logging
 import signal
 import sys
+import tempfile
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -55,6 +57,7 @@ from barabot.core.setup_hints import (
 )
 from barabot.core.telegram import TelegramConfigError
 from barabot.core.web import WebService
+from barabot.domains.agent.agent import Agent
 from barabot.domains.bot.client import TelethonSender, make_bot_client
 from barabot.domains.bot.drafter import Model, ModelDrafter
 from barabot.domains.bot.drafter.openrouter import OpenRouterModel
@@ -64,12 +67,13 @@ from barabot.domains.bot.notifier import Notifier
 from barabot.domains.bot.preview import PreviewPointer
 from barabot.domains.bot.service import BotService, TelethonScreen
 from barabot.domains.budget import Budget
-from barabot.domains.mcp.server import build_connector, login_bot_mismatch
+from barabot.domains.mcp.local import LocalTools, ToolOutcome
+from barabot.domains.mcp.server import build_connector, connector_app, login_bot_mismatch
 from barabot.domains.miniapp import routes as miniapp
 from barabot.domains.processor import jev, mock, subq
 from barabot.domains.processor.listing import ListingProcessor
 from barabot.domains.processor.matching import Decider
-from barabot.domains.processor.preview import PreviewJobs
+from barabot.domains.processor.preview import PreviewJob, PreviewJobs
 from barabot.domains.processor.replay import DEFAULT_HOURS, DEFAULT_LISTINGS, Replayer
 from barabot.domains.processor.stats import StatsReporter
 from barabot.domains.scraper import JoinerService, ScraperService
@@ -176,6 +180,19 @@ def _build_drafter(cfg: Config, budget: Budget) -> ModelDrafter:
     return ModelDrafter(model, budget)
 
 
+def _build_agent_model(cfg: Config) -> OpenRouterModel:
+    """The agent's model: the drafter's provider and key, with AGENT_MODEL, AGENT_REASONING and AGENT_MAX_TOKENS."""
+    match cfg.drafter.name:
+        case "openrouter":
+            model = OpenRouterModel(
+                cfg.drafter.api_key, cfg.agent.model, reasoning=cfg.agent.reasoning, max_tokens=cfg.agent.max_tokens
+            )
+        case name:  # config.load refuses any other name
+            raise RuntimeError(f"No drafter named {name!r}")
+    log.info("Agent mode with %s on %s, reasoning %s", model.name, cfg.drafter.name, cfg.agent.reasoning or "default")
+    return model
+
+
 def _bot_token(cfg: Config) -> str:
     return cfg.bot_token_path.read_text(encoding="utf-8").strip()
 
@@ -188,6 +205,7 @@ def _build_services(
     bot: TelethonSender,
     drafter: ModelDrafter,
     previews: PreviewJobs,
+    agent_model: OpenRouterModel,
 ) -> list[Service]:
     """Construct all services. Add a new domain by adding one line here."""
     chat_photos = cfg.media_dir / "chat-photos"  # the joiner writes them, the Mini App serves them
@@ -214,9 +232,12 @@ def _build_services(
             GroupAsker(cfg.db_path, TelethonScreen(bot), bot.link, lock=groups_lock),
             GroupMembership(cfg.db_path, bot, TelethonScreen(bot), chat_photos, lock=groups_lock),
         ]
+    # One MCP server: users' own agents reach it over /mcp, the bot's agent in-process.
+    connector = build_connector(cfg, cfg.db_path, bot, previews)
+    agent = Agent(agent_model, LocalTools(connector), budget, cfg.db_path)
     # The Mini App's language menu switches the bot's language too.
     bot_service = BotService(
-        cfg, bot, menu_url=miniapp.page_url(cfg.web.public_url), drafter=drafter, previews=previews
+        cfg, bot, menu_url=miniapp.page_url(cfg.web.public_url), drafter=drafter, previews=previews, agent=agent
     )
     services += [
         bot_service,
@@ -236,7 +257,7 @@ def _build_services(
                     ),
                 ),
                 # The root: OAuth metadata lives in /.well-known.
-                ("", build_connector(cfg, cfg.db_path, bot, previews)),
+                ("", connector_app(connector, cfg.web.public_url, port=cfg.web.port)),
             ],
         ),
     ]
@@ -285,6 +306,7 @@ async def _run_barabot() -> None:
     dbos_up = False
     decider: Decider | None = None
     drafter: ModelDrafter | None = None
+    agent_model: OpenRouterModel | None = None
     try:
         if cfg.mirror_from is None:
             # Before the migration: the database must stay as the previous release left it if this refuses.
@@ -296,6 +318,7 @@ async def _run_barabot() -> None:
             log.info("Charged %d decider request(s) from before the spend ledger to no user", adopted)
         decider, photos = _build_matching(cfg, budget)
         drafter = _build_drafter(cfg, budget)
+        agent_model = _build_agent_model(cfg)
         # The bot exists, unconnected, before anything that uses it:
         # BotService connects its client, Notifier and the MCP connector send through it.
         bot = TelethonSender(make_bot_client(cfg))
@@ -309,7 +332,7 @@ async def _run_barabot() -> None:
         dbos_up = True
         await processor.open()
         await notifier.open()
-        services = _build_services(cfg, processor, photos, budget, bot, drafter, previews)
+        services = _build_services(cfg, processor, photos, budget, bot, drafter, previews, agent_model)
 
         # Start every service before any can race. If one raises,
         # we tear down the already-started ones in reverse order.
@@ -351,6 +374,8 @@ async def _run_barabot() -> None:
             await decider.aclose()
         if drafter is not None:
             await drafter.aclose()
+        if agent_model is not None:
+            await agent_model.aclose()
         _remove_pid(cfg.pid_path)
         _release_lock(lock_fd, cfg.lock_path)
     log.info("barabot stopped cleanly")
@@ -450,6 +475,90 @@ async def _preview_command(args: argparse.Namespace) -> int:
     return 0
 
 
+class _CliBot:
+    """The connector's bot in `agent ask`: it has a link to show and never sends."""
+
+    async def link(self) -> str:
+        return "https://t.me/<the barabot bot>"
+
+    async def send(self, user_id: int, text: str) -> int:
+        raise RuntimeError("agent ask sends no bot messages")
+
+    async def edit(self, user_id: int, message_id: int, text: str) -> None:
+        raise RuntimeError("agent ask sends no bot messages")
+
+
+class _CliTurn:
+    """`agent ask` output: the agent's steps, its tool calls with their arguments and results, and late previews."""
+
+    def __init__(self) -> None:
+        self.jobs: list[str] = []  # preview jobs that were still going when their tool returned
+
+    async def thinking(self) -> None:
+        print("· model request")
+
+    async def tool(self, name: str, arguments: dict[str, object], read_only: bool) -> None:
+        mark = "→" if read_only else "⏸ held for Confirm:"
+        print(f"{mark} {name} {json.dumps(arguments, ensure_ascii=False)}")
+
+    async def result(self, name: str, outcome: ToolOutcome) -> None:
+        text = outcome.text if len(outcome.text) <= 1500 else outcome.text[:1500] + "…"
+        print(f"  {'error' if outcome.is_error else 'result'}: {text}")
+        job = (outcome.structured or {}).get("job_id")
+        status = (outcome.structured or {}).get("status")
+        if job and status not in ("done", "failed"):
+            self.jobs.append(str(job))
+
+    async def late(self, job: PreviewJob) -> None:
+        print(f"\npreview {job.id} finished after its tool returned: {job.status}")
+        if job.result is not None:
+            print(json.dumps(job.to_dict(), ensure_ascii=False, indent=1)[:4000])
+
+
+async def _agent_ask(args: argparse.Namespace) -> int:
+    """One turn of the bot's agent with the real model, printed instead of sent.
+
+    It uses the connector's tools in-process like the bot, the user's stored conversation (`--new` starts a new
+    one) and charges the user, as a turn in the bot would. A change is printed and never run: no proposal is
+    stored, so the user's buttons in the bot are untouched. Preview jobs run on a DBOS of their own, in a
+    temporary system database, so this process never recovers the service's workflows; a job still going after
+    `--wait` seconds is marked failed, so the joiner does not keep its chats.
+    """
+    cfg = _load_config_or_exit()
+    _configure_logging("WARNING")
+    db.migrate(cfg.db_path)
+    budget = _build_budget(cfg)
+    decider, _ = _build_matching(cfg, budget)
+    model = _build_agent_model(cfg)
+    printer = _CliTurn()
+    previews = PreviewJobs(cfg.db_path, Replayer(cfg.db_path, cfg.media_dir, decider), printer.late)
+    with tempfile.TemporaryDirectory(prefix="barabot-agent-") as scratch:
+        durable.launch(Path(scratch) / "dbos.sqlite")
+        try:
+            agent = Agent(
+                model, LocalTools(build_connector(cfg, cfg.db_path, _CliBot(), previews)), budget, cfg.db_path
+            )
+            if args.new:
+                await agent.forget(args.user)
+            print(f"agent {agent.model}, user {args.user}")
+            result = await agent.turn(args.user, args.text, printer, cli=True)
+            print(f"\noutcome {result.outcome}, {result.rounds} model request(s)")
+            print(f"answer:\n{result.answer or '(none)'}")
+            if result.pending is not None:
+                arguments = json.dumps(result.pending.arguments, ensure_ascii=False)
+                print(f"\nproposal, NOT run: {result.pending.tool} {arguments}")
+            for job_id in printer.jobs:
+                job = await previews.wait(args.user, job_id, args.wait)
+                if job is not None and not job.finished:
+                    await previews.abandon(job_id, "agent ask exited before the preview finished")
+                    print(f"\npreview {job_id} still {job.status} after {args.wait:.0f}s; marked failed")
+        finally:
+            durable.shutdown()
+            await decider.aclose()
+            await model.aclose()
+    return 0
+
+
 def _build_budget(cfg: Config) -> Budget:
     """The one Budget of the process; everything that pays or reports on spend gets this instance."""
     deciders = (jev.JevDecider, subq.SubqDecider, mock.MockDecider)
@@ -536,6 +645,18 @@ def main(argv: Sequence[str] | None = None) -> int:
     p_spend = sub.add_parser("spend", help="Show spend from the ledger: total, per day and per user.")
     p_spend.add_argument("--days", type=int, default=7, help="How many recent days to list")
 
+    p_agent = sub.add_parser("agent", help="Try the bot's agent from the server, without Telegram.")
+    agent_sub = p_agent.add_subparsers(dest="agent_cmd", required=True)
+    p_ask = agent_sub.add_parser(
+        "ask",
+        help="Run one agent turn as a user with the real model and print it; sends nothing and runs no change. "
+        "The model and any preview are charged to the user.",
+    )
+    p_ask.add_argument("--user", type=int, required=True, help="Telegram user ID to act as")
+    p_ask.add_argument("--new", action="store_true", help="Forget the user's conversation first")
+    p_ask.add_argument("--wait", type=float, default=90.0, help="Seconds to wait for a preview that is still going")
+    p_ask.add_argument("text", help="The message, as the user would write it")
+
     p_bot = sub.add_parser("bot", help="Manage the Telegram bot.")
     bot_sub = p_bot.add_subparsers(dest="bot_cmd", required=True)
     p_bot_auth = bot_sub.add_parser("auth", help="Verify and store a BotFather token.")
@@ -587,6 +708,9 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if args.cmd == "spend":
         return _spend_command(args)
+
+    if args.cmd == "agent":
+        return asyncio.run(_agent_ask(args))
 
     if args.cmd == "processor" and args.processor_cmd == "redecide":
         from barabot.core.config import DATA_DIR
