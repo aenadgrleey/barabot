@@ -167,6 +167,12 @@ def check(case: Case, answer: Proposal | Question | str) -> list[str]:
     problems += [f"lacks {word!r}" for word in case.require if word.lower() not in joined]
     if answer.too_long:
         problems.append("too long for the bot")
+    if case.terms is not None:
+        if not case.terms and answer.terms:
+            problems.append(f"terms where none belong: {', '.join(answer.terms)}")
+        for wanted in case.terms:
+            if not any(wanted.lower() in term.lower() for term in answer.terms):
+                problems.append(f"lacks term {wanted!r}")
     if case.two_sided and not answer.author_not:
         problems.append("no author_not on a two-sided topic")
     found = language(" ".join(filter(None, (answer.author, answer.author_not, answer.query))))
@@ -218,13 +224,17 @@ class CaseResult:
         out: dict[str, Proposal] = {}
         for attempt in self.attempts:
             if attempt.answer["kind"] == "proposal":
-                proposal = Proposal(attempt.answer["author"], attempt.answer["author_not"], attempt.answer["query"])
+                proposal = proposal_of(attempt.answer)
                 out[key_of(proposal)] = proposal
         return out
 
 
+def proposal_of(answer: dict[str, Any]) -> Proposal:
+    return Proposal(answer["author"], answer["author_not"], answer["query"], tuple(answer.get("terms", ())))
+
+
 def key_of(proposal: Proposal) -> str:
-    return json.dumps([proposal.author, proposal.author_not, proposal.query], ensure_ascii=False)
+    return json.dumps([proposal.author, proposal.author_not, proposal.query, proposal.terms], ensure_ascii=False)
 
 
 def answer_dict(answer: Proposal | Question | str) -> dict[str, Any]:
@@ -232,7 +242,13 @@ def answer_dict(answer: Proposal | Question | str) -> dict[str, Any]:
         return {"kind": "error", "error": answer}
     if isinstance(answer, Question):
         return {"kind": "question", "text": answer.text, "language": answer.language}
-    return {"kind": "proposal", "author": answer.author, "author_not": answer.author_not, "query": answer.query}
+    return {
+        "kind": "proposal",
+        "author": answer.author,
+        "author_not": answer.author_not,
+        "query": answer.query,
+        "terms": list(answer.terms),
+    }
 
 
 async def draft_case(drafter: ModelDrafter, case: Case, repeat: int, gate: asyncio.Semaphore) -> CaseResult:
@@ -253,9 +269,9 @@ async def judge_posts(decider: Any, case: Case, result: CaseResult, gate: asynci
     drafts = result.drafts()
     if case.gold is None or not (case.match or case.skip):
         return
-    subs = [Subscription(0, case.gold.author, case.gold.author_not, case.gold.query)]
+    subs = [Subscription(0, case.gold.author, case.gold.author_not, case.gold.query, terms=case.gold.terms)]
     keys = list(drafts)
-    subs += [Subscription(i + 1, p.author, p.author_not, p.query) for i, p in enumerate(drafts.values())]
+    subs += [Subscription(i + 1, p.author, p.author_not, p.query, terms=p.terms) for i, p in enumerate(drafts.values())]
     labeled = [(post, True) for post in case.match] + [(post, False) for post in case.skip]
 
     async def one(post: str, want: bool) -> PostResult:
@@ -323,7 +339,7 @@ def score(result: CaseResult) -> Score:
         for attempt in result.attempts:
             if attempt.answer["kind"] != "proposal":
                 continue
-            key = key_of(Proposal(attempt.answer["author"], attempt.answer["author_not"], attempt.answer["query"]))
+            key = key_of(proposal_of(attempt.answer))
             post_checks += 1
             if post.draft[key] != post.want:
                 drafter_errors += 1
@@ -449,7 +465,7 @@ def load(path: str) -> tuple[str, str, list[CaseResult]]:
         for a in raw["attempts"]:
             answer = a["answer"]
             parsed: Proposal | Question | str = (
-                Proposal(answer["author"], answer["author_not"], answer["query"])
+                proposal_of(answer)
                 if answer["kind"] == "proposal"
                 else Question(answer["text"], answer.get("language", ""))
                 if answer["kind"] == "question"

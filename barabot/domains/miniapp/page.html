@@ -226,6 +226,7 @@ const STRINGS = {
     subscription: "Subscription",
     who: "Who",
     skip: "Skip",
+    terms: "Also",
     openBot: "Open the bot",
     blockedTitle: "The bot cannot message you",
     blockedText: "You get no listings until you open the bot and press Start or Unblock.",
@@ -265,6 +266,7 @@ const STRINGS = {
     subscription: "Подписка",
     who: "Кто",
     skip: "Кроме",
+    terms: "Также",
     openBot: "Открыть бота",
     blockedTitle: "Бот не может вам написать",
     blockedText: "Объявления не придут, пока вы не откроете бота и не нажмёте «Запустить» или «Разблокировать».",
@@ -478,6 +480,7 @@ function namedChats(sub) {
 function subscription(sub) {
   const facts = el("dl", { className: "facts" }, el("dt", {}, t().who), el("dd", {}, sub.author));
   if (sub.author_not) facts.append(el("dt", {}, t().skip), el("dd", {}, sub.author_not));
+  if (sub.terms && sub.terms.length) facts.append(el("dt", {}, t().terms), el("dd", {}, sub.terms.join(", ")));
   const chats = sub.chats.filter((chat) => chat.status !== "expanded").length;
   const kind = t().subscription + " · " + count(chats, t().chats);
   const edit = iconButton("pencil", t().edit, "");

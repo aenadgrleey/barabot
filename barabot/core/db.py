@@ -129,7 +129,10 @@ CREATE TABLE IF NOT EXISTS subscriptions (
     active     INTEGER NOT NULL DEFAULT 1,
     created_at TEXT    NOT NULL DEFAULT (datetime('now')),
     -- bumped when author, author_not or query change, not when chats do
-    revision   INTEGER NOT NULL DEFAULT 1
+    revision   INTEGER NOT NULL DEFAULT 1,
+    -- JSON list of words the subscriber names that the model may not know, see
+    -- barabot/domains/processor/matching.py
+    terms      TEXT    NOT NULL DEFAULT '[]'
 );
 
 -- A chat as a user named it for a subscription, see barabot/core/chats.py.
@@ -164,6 +167,8 @@ CREATE TABLE IF NOT EXISTS matches (
     -- source/model#prompt of the decider that answered, see Decision.decider;
     -- '' for rows from before it was recorded
     decider         TEXT    NOT NULL DEFAULT '',
+    -- highest answer to the subscription's term questions; 0 when none was asked
+    term_p          REAL    NOT NULL DEFAULT 0,
     PRIMARY KEY (chat_id, album, ref, version, subscription_id)
 );
 
@@ -189,6 +194,7 @@ CREATE TABLE IF NOT EXISTS subscription_revisions (
     author_not      TEXT,
     query           TEXT    NOT NULL,
     at              TEXT    NOT NULL DEFAULT (datetime('now')),
+    terms           TEXT    NOT NULL DEFAULT '[]',
     PRIMARY KEY (subscription_id, revision)
 );
 
@@ -321,7 +327,8 @@ CREATE TABLE IF NOT EXISTS drafts (
     keyboard_msg_id INTEGER,
     subscription_id INTEGER,
     updated_at      TEXT    NOT NULL DEFAULT (datetime('now')),
-    session         TEXT    NOT NULL DEFAULT ''
+    session         TEXT    NOT NULL DEFAULT '',
+    terms           TEXT    NOT NULL DEFAULT '[]'
 );
 
 -- Every request /addsub made to the drafter, kept after the draft is gone.
@@ -347,7 +354,8 @@ CREATE TABLE IF NOT EXISTS draft_turns (
     query           TEXT,
     question        TEXT,
     error           TEXT,
-    subscription_id INTEGER
+    subscription_id INTEGER,
+    terms           TEXT               -- JSON list of the proposal's terms
 );
 CREATE INDEX IF NOT EXISTS draft_turns_by_session ON draft_turns (session);
 CREATE INDEX IF NOT EXISTS draft_turns_by_subscription ON draft_turns (subscription_id);
@@ -420,8 +428,9 @@ _ADDED_COLUMNS = {
         "p_fits": "REAL NOT NULL DEFAULT 0",
         "subscription_revision": "INTEGER NOT NULL DEFAULT 1",
         "decider": "TEXT NOT NULL DEFAULT ''",
+        "term_p": "REAL NOT NULL DEFAULT 0",
     },
-    "subscriptions": {"revision": "INTEGER NOT NULL DEFAULT 1"},
+    "subscriptions": {"revision": "INTEGER NOT NULL DEFAULT 1", "terms": "TEXT NOT NULL DEFAULT '[]'"},
     "chats": {
         "username": "TEXT",
         "photo": "TEXT",
@@ -436,7 +445,10 @@ _ADDED_COLUMNS = {
         "subscription_id": "INTEGER",
         "session": "TEXT NOT NULL DEFAULT ''",
         "listed": "TEXT NOT NULL DEFAULT '[]'",
+        "terms": "TEXT NOT NULL DEFAULT '[]'",
     },
+    "draft_turns": {"terms": "TEXT"},
+    "subscription_revisions": {"terms": "TEXT NOT NULL DEFAULT '[]'"},
 }
 
 

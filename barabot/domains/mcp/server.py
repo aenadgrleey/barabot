@@ -100,12 +100,18 @@ INSTRUCTIONS = """\
 Barabot watches Telegram chats (flea markets, rentals, job boards) and sends the user a bot \
 message for every new post that matches one of their subscriptions. You manage those subscriptions.
 
-A subscription has three texts, judged separately by a classifier for every post:
+A subscription has three texts and a list of terms, judged by a classifier for every post:
 - author: what the author of a wanted post does, as a role. "сдаёт квартиру", "продаёт велосипед".
 - author_not: the mirror role that must NOT match. "ищет квартиру для аренды", "ищет или покупает велосипед".
   Always write it when the topic has two sides (rent out / look for, sell / buy, offer / seek work).
   Without it the classifier confuses the sides, because they talk about the same thing.
 - query: what the post must be about, with the user's constraints. "квартира от 2 комнат, до 20 000 Kč в месяц".
+- terms: names of the wanted thing the classifier may not know, copied from the user's words: kinds, brands, \
+models, product names or slang, such as ["угломер", "SKATA", "Neoteck", "аксикуб"]. A post that names a term \
+matches when its author is on the author side, even if the classifier cannot tell it fits the query. So each \
+term must be wanted on its own: leave terms empty when the user names only the general thing, when the query \
+has a price, size, condition, area or date limit, when the user sells or offers, and for housing, work, \
+services, rides and parcels. Never invent a name the user did not write. At most 10, each up to 40 characters.
 
 Write the texts in the language of the chats (usually Russian), short and literal, one role per field. \
 Put conditions on the item into query, never into author. Ask the user when the side (offering or seeking) \
@@ -125,9 +131,10 @@ Before saving, work out with me:
 2. author: the role of the post author I want, in a few words.
 3. author_not: the opposite role in the same topic, so the other side is filtered out.
 4. query: the item and my constraints (size, price, area, condition).
-5. chats: which Telegram chats to watch, as @username or t.me links.
+5. terms: names of the thing I listed that a classifier may not know (brands, models, slang), if any.
+6. chats: which Telegram chats to watch, as @username or t.me links.
 
-Show me the three texts and the chats, then call add_subscription when I agree.\
+Show me the texts, the terms and the chats, then call add_subscription when I agree.\
 """
 
 
@@ -152,6 +159,7 @@ def subscription_view(row: SubscriptionRow) -> dict[str, Any]:
         "author": row.author,
         "author_not": row.author_not,
         "query": row.query,
+        "terms": list(row.terms),
         "chats": [
             {
                 "chat": str(chat.ref),
@@ -225,12 +233,18 @@ def build_server(
         author_not: Annotated[
             str | None, Field(description="Mirror role that must not match, e.g. 'ищет квартиру'")
         ] = None,
+        terms: Annotated[
+            list[str] | None,
+            Field(description="Names of the wanted thing the classifier may not know; see the server instructions"),
+        ] = None,
     ) -> dict[str, Any]:
         """Create a subscription. Confirm the texts with the user first; see the server instructions."""
         user_id = await called("add_subscription")
         await require_bot(user_id)
         with _api_errors():
-            row = await api.save_subscription(user_id, author=author, query=query, chats=chats, author_not=author_not)
+            row = await api.save_subscription(
+                user_id, author=author, query=query, chats=chats, author_not=author_not, terms=terms or ()
+            )
         return subscription_view(row)
 
     @server.tool(annotations=ToolAnnotations(read_only_hint=False, destructive_hint=False, idempotent_hint=True))
@@ -242,6 +256,10 @@ def build_server(
             str | None, Field(description="New mirror role; an empty string removes it; omit to keep")
         ] = None,
         chats: Annotated[list[str] | None, Field(description="Replaces the whole chat list; omit to keep")] = None,
+        terms: Annotated[
+            list[str] | None,
+            Field(description="Replaces the whole term list; an empty list removes them; omit to keep"),
+        ] = None,
     ) -> dict[str, Any]:
         """Change some fields of a subscription; omitted fields stay as they are."""
         user_id = await called("update_subscription")
@@ -254,6 +272,7 @@ def build_server(
                 query=UNSET if query is None else query,
                 author_not=UNSET if author_not is None else author_not,
                 chats=UNSET if chats is None else chats,
+                terms=UNSET if terms is None else terms,
             )
         return subscription_view(row)
 

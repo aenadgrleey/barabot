@@ -18,13 +18,14 @@ chat list both keep them. `named_chats` is the list the user wrote: the
 chats a folder brought in are left out.
 
 `revision` counts changes to the text the decider reads: author,
-author_not and query. Changing only the chats keeps it. Every revision's
+author_not, query and terms. Changing only the chats keeps it. Every revision's
 text is also kept in `subscription_revisions`, since matches name the
 revision they decided.
 """
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -36,6 +37,9 @@ from barabot.core.db import connect, transaction
 from barabot.core.unset import UNSET, Unset
 
 _T = TypeVar("_T")
+
+MAX_TERMS = 10
+MAX_TERM = 40  # characters
 
 
 @dataclass(frozen=True)
@@ -59,6 +63,8 @@ class SubscriptionRow:
     active: bool
     revision: int
     chats: tuple[SubscriptionChat, ...]
+    # Words the subscriber names that the decider may not know, see barabot/domains/processor/matching.py
+    terms: tuple[str, ...] = ()
 
 
 def clean_text(author: str, query: str, author_not: str | None) -> tuple[str, str, str | None]:
@@ -67,6 +73,20 @@ def clean_text(author: str, query: str, author_not: str | None) -> tuple[str, st
     if not author or not query:
         raise ValueError("author and query are required")
     return author, query, (author_not or "").strip() or None
+
+
+def clean_terms(terms: Sequence[str]) -> tuple[str, ...]:
+    """Strip, drop empty ones and repeats in any case, keep the order."""
+    cleaned: dict[str, str] = {}
+    for term in terms:
+        term = " ".join(term.split())
+        if term:
+            cleaned.setdefault(term.casefold(), term)
+    if len(cleaned) > MAX_TERMS:
+        raise ValueError(f"at most {MAX_TERMS} terms")
+    if any(len(term) > MAX_TERM for term in cleaned.values()):
+        raise ValueError(f"a term is at most {MAX_TERM} characters")
+    return tuple(cleaned.values())
 
 
 def parse_chats(chats: Sequence[str | int]) -> list[ChatRef]:
@@ -85,6 +105,7 @@ def save(
     author_not: str | None | Unset = UNSET,
     query: str | Unset = UNSET,
     chats: Sequence[str | int] | Unset = UNSET,
+    terms: Sequence[str] | Unset = UNSET,
 ) -> SubscriptionRow | None:
     """Create a subscription, or change the user's active one with `subscription_id`.
 
@@ -108,24 +129,26 @@ def save(
                 _keep(query, current.query if current else ""),
                 _keep(author_not, current.author_not if current else None),
             )
+            kept_terms = clean_terms(_keep(terms, current.terms if current else ()))
+            stored_terms = json.dumps(list(kept_terms), ensure_ascii=False)
             if current is None:
                 if refs is None:
                     raise ValueError("a subscription needs at least one chat")
                 sub_id = int(
                     conn.execute(
-                        "INSERT INTO subscriptions (user_id, author, query, author_not) VALUES (?, ?, ?, ?) "
-                        "RETURNING id",
-                        (user_id, *text),
+                        "INSERT INTO subscriptions (user_id, author, query, author_not, terms) "
+                        "VALUES (?, ?, ?, ?, ?) RETURNING id",
+                        (user_id, *text, stored_terms),
                     ).fetchone()["id"]
                 )
                 _keep_revision(conn, sub_id)
             else:
                 sub_id = current.id
-                if text != (current.author, current.query, current.author_not):
+                if (*text, kept_terms) != (current.author, current.query, current.author_not, current.terms):
                     conn.execute(
-                        "UPDATE subscriptions SET author = ?, query = ?, author_not = ?, revision = revision + 1 "
-                        "WHERE id = ?",
-                        (*text, sub_id),
+                        "UPDATE subscriptions SET author = ?, query = ?, author_not = ?, terms = ?, "
+                        "revision = revision + 1 WHERE id = ?",
+                        (*text, stored_terms, sub_id),
                     )
                     _keep_revision(conn, sub_id)
             if refs is not None:
@@ -162,8 +185,8 @@ def named_chats(row: SubscriptionRow) -> list[ChatRef]:
 
 def _keep_revision(conn: sqlite3.Connection, subscription_id: int) -> None:
     conn.execute(
-        "INSERT OR IGNORE INTO subscription_revisions (subscription_id, revision, author, author_not, query) "
-        "SELECT id, revision, author, author_not, query FROM subscriptions WHERE id = ?",
+        "INSERT OR IGNORE INTO subscription_revisions (subscription_id, revision, author, author_not, query, terms) "
+        "SELECT id, revision, author, author_not, query, terms FROM subscriptions WHERE id = ?",
         (subscription_id,),
     )
 
@@ -210,7 +233,8 @@ def _link_chats(conn: sqlite3.Connection, subscription_id: int, refs: Sequence[C
 def _select(conn: sqlite3.Connection, where: str, params: Sequence[object]) -> list[SubscriptionRow]:
     """Subscriptions matching `where`, a condition on `subscriptions` written in this module."""
     subs = conn.execute(
-        f"SELECT id, user_id, author, author_not, query, active, revision FROM subscriptions WHERE {where} ORDER BY id",
+        f"SELECT id, user_id, author, author_not, query, active, revision, terms FROM subscriptions "
+        f"WHERE {where} ORDER BY id",
         params,
     ).fetchall()
     if not subs:
@@ -245,6 +269,7 @@ def _select(conn: sqlite3.Connection, where: str, params: Sequence[object]) -> l
             active=bool(row["active"]),
             revision=row["revision"],
             chats=tuple(chats[row["id"]]),
+            terms=tuple(json.loads(row["terms"])),
         )
         for row in subs
     ]

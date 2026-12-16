@@ -366,6 +366,7 @@ def _subscription_command(args: argparse.Namespace) -> int:
                 author_not=args.author_not,
                 query=args.query,
                 chats=args.chat,
+                terms=args.term or (),
             )
         except ValueError as exc:
             print(f"subscription not created: {exc}", file=sys.stderr)
@@ -377,11 +378,28 @@ def _subscription_command(args: argparse.Namespace) -> int:
         for row in subscriptions.list_all(path):
             state = "active" if row.active else "off"
             not_part = f" | not: {row.author_not}" if row.author_not else ""
+            terms_part = f"\n     terms: {', '.join(row.terms)}" if row.terms else ""
             chats = ",".join(f"{c.ref}({c.status})" for c in row.chats)
             print(
                 f"{row.id:>4} {state:6} user={row.user_id} chats={chats}\n"
-                f"     author: {row.author}{not_part}\n     query: {row.query}"
+                f"     author: {row.author}{not_part}\n     query: {row.query}{terms_part}"
             )
+        return 0
+    if args.subscription_cmd == "terms":
+        owner = next((row.user_id for row in subscriptions.list_all(path) if row.id == args.id and row.active), None)
+        try:
+            row = (
+                None
+                if owner is None
+                else subscriptions.save(path, user_id=owner, subscription_id=args.id, terms=args.term)
+            )
+        except ValueError as exc:
+            print(f"terms not set: {exc}", file=sys.stderr)
+            return 2
+        if row is None:
+            print(f"no active subscription {args.id}", file=sys.stderr)
+            return 1
+        print(f"subscription {row.id} revision {row.revision}, terms: {', '.join(row.terms) or 'none'}")
         return 0
     if subscriptions.deactivate(path, args.id):
         print(f"subscription {args.id} deactivated")
@@ -460,7 +478,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     p_add.add_argument("--author", required=True, help="What the author of a wanted message does")
     p_add.add_argument("--author-not", help="Mirror role that must not match")
     p_add.add_argument("--query", required=True, help="What the message is about")
+    p_add.add_argument("--term", action="append", help="A name of the wanted thing the decider may not know; repeat")
     subs_sub.add_parser("list", help="List subscriptions.")
+    p_terms = subs_sub.add_parser("terms", help="Replace the terms of a subscription; none removes them.")
+    p_terms.add_argument("id", type=int)
+    p_terms.add_argument("term", nargs="*", help="Names of the wanted thing the decider may not know")
     p_remove = subs_sub.add_parser("remove", help="Deactivate a subscription.")
     p_remove.add_argument("id", type=int)
 
