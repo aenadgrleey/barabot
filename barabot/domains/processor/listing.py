@@ -311,11 +311,18 @@ class ListingProcessor(DBOSConfiguredInstance):
             if listing is None or listing["rev"] != rev or listing["version"] != version:
                 return None
             return [
-                Subscription(row["id"], row["author"], row["author_not"], row["query"], row["revision"])
+                Subscription(
+                    row["id"],
+                    row["author"],
+                    row["author_not"],
+                    row["query"],
+                    row["revision"],
+                    tuple(json.loads(row["terms"])),
+                )
                 for row in conn.execute(
                     # DISTINCT: two chats of one subscription, such as @name and
                     # its marked ID, can resolve to the same chat.
-                    "SELECT DISTINCT s.id, s.author, s.author_not, s.query, s.revision FROM subscriptions s "
+                    "SELECT DISTINCT s.id, s.author, s.author_not, s.query, s.revision, s.terms FROM subscriptions s "
                     "JOIN subscription_chats sc ON sc.subscription_id = s.id "
                     "JOIN chats c ON c.id = sc.chat "
                     "WHERE c.chat_id = ? AND s.active = 1 ORDER BY s.id",
@@ -338,12 +345,13 @@ class ListingProcessor(DBOSConfiguredInstance):
             with transaction(conn):
                 conn.executemany(
                     "INSERT INTO matches (chat_id, album, ref, version, subscription_id, author_p, choice, "
-                    "confidence, round, matched, p_fits, subscription_revision, decider) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+                    "confidence, round, matched, p_fits, subscription_revision, decider, term_p) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
                     "ON CONFLICT (chat_id, album, ref, version, subscription_id) DO UPDATE SET "
                     "author_p = excluded.author_p, choice = excluded.choice, confidence = excluded.confidence, "
                     "round = excluded.round, matched = excluded.matched, p_fits = excluded.p_fits, "
                     "subscription_revision = excluded.subscription_revision, decider = excluded.decider, "
+                    "term_p = excluded.term_p, "
                     "decided_at = datetime('now')",
                     [
                         (
@@ -358,6 +366,7 @@ class ListingProcessor(DBOSConfiguredInstance):
                             d.p_fits,
                             revisions.get(d.subscription_id, 1),
                             d.decider,
+                            d.term_p,
                         )
                         for d in decisions
                     ],

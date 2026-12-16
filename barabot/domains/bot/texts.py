@@ -35,6 +35,7 @@ class Texts:
     posts_from: str
     not_from: str
     about: str
+    terms: str
     confirm_hint: str
     confirmed: str
     chats_ask: str
@@ -150,6 +151,7 @@ EN = Texts(
     posts_from="Posts from: ",
     not_from="Not from: ",
     about="About: ",
+    terms="Also when they name: ",
     confirm_hint=(
         "If that's right, press Confirm. If not, tell me in your own words what to change, "
         'like "cheaper than 500 €" or "no, I\'m the one selling".'
@@ -283,6 +285,7 @@ RU = Texts(
     posts_from="Кто пишет: ",
     not_from="Не подходит: ",
     about="О чём: ",
+    terms="Также, если упоминают: ",
     confirm_hint=(
         "Если всё так, нажмите «Подтвердить». Если нет, напишите своими словами, что поменять, "
         "например «дешевле 500 €» или «наоборот, я продаю»."

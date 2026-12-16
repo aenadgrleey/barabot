@@ -14,6 +14,9 @@ Every question is about the message alone, never about the subscriber:
   tenant. Identical roles of different subscriptions are asked once.
 - one `choice` per subscription, QUERY_PROMPT, with FITS / DOES_NOT_FIT /
   UNCLEAR.
+- one `noul` per term a subscription names and the message contains,
+  TERM_PROMPT: the subscription's role with the term as its thing, and
+  `author_not` as the "false" description. Asked once per role and term.
 
 Prompt templates are English; the subscription texts inside them stay in
 the subscriber's language. English and Russian templates scored the same.
@@ -32,7 +35,7 @@ import hashlib
 import logging
 from collections.abc import Sequence
 from pathlib import Path
-from typing import Any, ClassVar
+from typing import Any, ClassVar, NamedTuple
 
 from typesafe_sdk import (
     AsyncTypeSafeClient,
@@ -56,6 +59,7 @@ from barabot.domains.processor.matching import (
     Decision,
     PhotosRejected,
     Subscription,
+    named_terms,
 )
 
 log = logging.getLogger(__name__)
@@ -63,23 +67,36 @@ log = logging.getLogger(__name__)
 # Prompts. "{author}" and "{query}" are the subscriber's own words.
 AUTHOR_PROMPT = "The message author {author}"
 QUERY_PROMPT = "The message fits this request: {query}"
+# Names the term first and takes only the side from the role: on Jev, "does this, with {term} as the
+# thing: {author}" got 0.5 on a buyer's "куплю аксикуб" against 0.77 here (bench/matching).
+TERM_PROMPT = "The message is about {term}, and its author is on the same side of the deal as this role: {author}"
 
 # Description of the unclear option of the query choice.
 UNCLEAR_DESCRIPTION = "not enough information to decide"
 
 # Changes whenever a prompt above does; part of every Decision.decider.
-PROMPT_HASH = hashlib.sha256(f"{AUTHOR_PROMPT}\n{QUERY_PROMPT}\n{UNCLEAR_DESCRIPTION}".encode()).hexdigest()[:8]
+PROMPT_HASH = hashlib.sha256(
+    f"{AUTHOR_PROMPT}\n{QUERY_PROMPT}\n{UNCLEAR_DESCRIPTION}\n{TERM_PROMPT}".encode()
+).hexdigest()[:8]
 
 # 429, 5xx and network failures; both providers say to retry them with backoff.
 TRANSIENT_ERRORS = (TypeSafeRateLimitError, TypeSafeInternalServerError, TypeSafeAPIConnectionError)
 REJECTED_IMAGES = (TypeSafeBadRequestError, TypeSafeUnprocessableEntityError)
 
 
-def build_questions(subscriptions: Sequence[Subscription], limit: int) -> tuple[dict, dict[int, str]]:
-    """Questions for one request, and the author question each subscription uses."""
+class Questions(NamedTuple):
+    questions: dict
+    author_key: dict[int, str]  # subscription id -> its author question
+    term_keys: dict[int, list[str]]  # subscription id -> its term questions, for the terms the message names
+
+
+def build_questions(subscriptions: Sequence[Subscription], limit: int, text: str = "") -> Questions:
+    """Questions for one request about `text`."""
     questions: dict = {}
     role_keys: dict[tuple[str, str | None], str] = {}
     author_key: dict[int, str] = {}
+    term_question_keys: dict[tuple[str, str | None, str], str] = {}
+    term_keys: dict[int, list[str]] = {}
     for sub in subscriptions:
         role = (sub.author, sub.author_not)
         if role not in role_keys:
@@ -91,13 +108,22 @@ def build_questions(subscriptions: Sequence[Subscription], limit: int) -> tuple[
             instructions=QUERY_PROMPT.format(query=sub.query),
             criteria={FITS: None, DOES_NOT_FIT: None, UNCLEAR: UNCLEAR_DESCRIPTION},
         )
+        for term in named_terms(text, sub.terms):
+            asked = (sub.author, sub.author_not, term)
+            if asked not in term_question_keys:
+                term_question_keys[asked] = f"term_{len(term_question_keys)}"
+                criteria = {"false": sub.author_not} if sub.author_not else None
+                questions[term_question_keys[asked]] = Noul(
+                    instructions=TERM_PROMPT.format(term=term, author=sub.author), criteria=criteria
+                )
+            term_keys.setdefault(sub.id, []).append(term_question_keys[asked])
     if len(questions) > limit:
         raise ValueError(f"{len(questions)} questions exceed the limit of {limit} per request")
-    return questions, author_key
+    return Questions(questions, author_key, term_keys)
 
 
 def read_decisions(
-    answers, subscriptions: Sequence[Subscription], author_key: dict[int, str], round: int, decider: str = ""
+    answers, subscriptions: Sequence[Subscription], asked: Questions, round: int, decider: str = ""
 ) -> list[Decision]:
     decisions = []
     for sub in subscriptions:
@@ -106,12 +132,13 @@ def read_decisions(
         decisions.append(
             Decision(
                 subscription_id=sub.id,
-                author_p=answers.nouls[author_key[sub.id]].noul,
+                author_p=answers.nouls[asked.author_key[sub.id]].noul,
                 choice=choice.choice,
                 confidence=choice.confidence,
                 round=round,
                 p_fits=p_fits,
                 decider=decider,
+                term_p=max((answers.nouls[k].noul for k in asked.term_keys.get(sub.id, ())), default=0.0),
             )
         )
     return decisions
@@ -148,7 +175,7 @@ class SystemOneDecider:
     ) -> list[Decision]:
         if not subscriptions:
             return []
-        questions, author_key = build_questions(subscriptions, self.max_questions)
+        asked = build_questions(subscriptions, self.max_questions, text)
         photos = list(photos)
         if len(photos) > self.images.max_images:
             # Counted in docs/tech-debt.md: how often albums exceed the limit.
@@ -158,7 +185,7 @@ class SystemOneDecider:
         request = self._request(text, photos)
         await self._budget.check_limit_async()  # raises BudgetExhausted
         try:
-            answers = await self._client.system_one(questions=questions, model=self._model, **request)
+            answers = await self._client.system_one(questions=asked.questions, model=self._model, **request)
         except TRANSIENT_ERRORS as exc:
             raise DeciderUnavailable(f"{self.source}: {exc}") from exc
         except REJECTED_IMAGES as exc:
@@ -175,7 +202,7 @@ class SystemOneDecider:
             "%s round %d: %d questions, %d photos, %d input tokens",
             self.source,
             round,
-            len(questions),
+            len(asked.questions),
             len(photos),
             input_tokens,
         )
@@ -183,12 +210,12 @@ class SystemOneDecider:
             source=self.source,
             subscription_ids=[sub.id for sub in subscriptions],
             round=round,
-            questions=len(questions),
+            questions=len(asked.questions),
             photos=len(photos),
             input_tokens=input_tokens,
             output_tokens=output_tokens,
         )
-        return read_decisions(answers, subscriptions, author_key, round=round, decider=self.name)
+        return read_decisions(answers, subscriptions, asked, round=round, decider=self.name)
 
     async def aclose(self) -> None:
         await self._client.aclose()

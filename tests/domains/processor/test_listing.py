@@ -335,3 +335,27 @@ def test_removed_listing_is_not_sent_to_jev(tmp_path):
 
     assert run(tmp_path, scenario, decider, [("квартира", [CHAT], True)]) == "version 2: 0 match(es)"
     assert len(decider.calls) == 1
+
+
+def test_the_decider_gets_the_terms_and_a_term_match_is_saved(tmp_path):
+    class TermDecider(FakeDecider):
+        async def decide(self, text, subs, photos=()):
+            self.calls.append((text, [s.terms for s in subs], []))
+            return [Decision(s.id, 0.1, "does_not_fit", 0.9, 1, p_fits=0.02, term_p=0.91) for s in subs]
+
+    decider = TermDecider()
+
+    async def scenario(db, processor, ingest):
+        subscriptions.save(db, user_id=1, subscription_id=1, terms=["аксикуб"])
+        await ingest.save_message(photo(10, "Продам аксикуб shift"))
+        return await result(1)
+
+    assert run(tmp_path, scenario, decider, [("угломер", [CHAT], True)]) == "version 1: 1 match(es)"
+    db = tmp_path / "barabot.sqlite"
+    assert decider.calls == [("Продам аксикуб shift", [("аксикуб",)], [])]
+    conn = connect(db)
+    try:
+        saved = conn.execute("SELECT matched, term_p FROM matches").fetchone()
+    finally:
+        conn.close()
+    assert tuple(saved) == (1, 0.91)

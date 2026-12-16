@@ -242,6 +242,22 @@ def test_full_flow_logs_in_through_telegram_and_manages_own_subscriptions(client
     ]
 
 
+def test_terms_are_set_shown_and_removed_through_the_tools(client):
+    _, tokens, _, _ = connect(client)
+    access = tokens["access_token"]
+    added = call_tool(
+        client,
+        access,
+        "add_subscription",
+        {"author": "продаёт угломер", "query": "угломер", "chats": ["@knives"], "terms": ["SKATA", "аксикуб"]},
+    )["structuredContent"]
+    assert added["terms"] == ["SKATA", "аксикуб"]
+    kept = call_tool(client, access, "update_subscription", {"subscription_id": added["id"], "query": "угломер К03"})
+    assert kept["structuredContent"]["terms"] == ["SKATA", "аксикуб"]
+    cleared = call_tool(client, access, "update_subscription", {"subscription_id": added["id"], "terms": []})
+    assert cleared["structuredContent"]["terms"] == []
+
+
 def test_code_is_single_use_and_refresh_rotates(client):
     client_id, tokens, code, verifier = connect(client)
     again = client.post(
