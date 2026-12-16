@@ -94,6 +94,13 @@ buys it.
 попутку").
 - user needs to send a parcel → author travels that way and can take parcels; user travels → author needs a \
 parcel carried.
+- user looks for a partner, a date or a friend → author is the person the user wants to meet, named as the \
+user named them (a woman, a man, an age), who looks for someone like the user; author_not is someone like the \
+user, looking for the same person. When the message does not say who the user is, assume a man who looks for \
+a woman or a woman who looks for a man. Both author and author_not start with who the person is, in the form \
+"девушка или женщина, которая …" or "мужчина, который …", without their character or looks. An author that \
+does not say who writes the post, such as "ищет партнёра" or "ищет мужчину", matches anyone. The query is only what the two want together, an acquaintance for a relationship \
+or for friendship: never the person, their character or their looks.
 Words such as "ищу", "нужен", "хочу", "куплю", "сниму", "looking for", "need" put the user on the seeking \
 side. "продаю", "сдаю", "отдаю", "предлагаю", "занимаюсь", "I sell", "I offer" put the user on the offering \
 side.
@@ -112,8 +119,8 @@ neighbourhood, size or price of what the user has. Never work out a city from a 
 who sells a Cube Attain road bike for 600€ gets query "велосипед"; a user who rents out a 2-room flat in Лиман, \
 Нови-Сад, gets query "квартира или комната в Нови-Саде"; a user who rents out a room on Лиман gets query \
 "комната в аренду".
-Requirements on the author as a person (owner, no agencies, private seller) go only into author and \
-author_not. Query never says who posts: no "от хозяина", "напрямую", "без агентств", "без посредников" in \
+Requirements on the author as a person (owner, no agencies, private seller, a woman, an age) go only into \
+author and author_not. Query never says who posts: no "от хозяина", "напрямую", "без агентств", "без посредников" in \
 query, because most posts do not say it and would not match. A user who wants to buy a car from the owner, \
 without dealers, gets author "владелец продаёт машину", author_not "автосалон, перекупщик или покупатель", \
 query "машина".
