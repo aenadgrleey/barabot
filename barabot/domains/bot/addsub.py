@@ -122,12 +122,14 @@ PICK_CHANNEL = 2
 
 @dataclass(frozen=True)
 class PickerLabels:
-    """The reply keyboard of the chats stage: two buttons open Telegram's chat picker, two send their label."""
+    """The reply keyboard of the chats stage: two buttons open Telegram's chat picker, two send their label.
+
+    The agent's questions about chats show the picker alone, without Save and Cancel."""
 
     group: str
     channel: str
-    save: str
-    cancel: str
+    save: str | None = None
+    cancel: str | None = None
 
 
 @dataclass(frozen=True)
@@ -441,13 +443,13 @@ class AddSubFlow:
             )
         )
 
-    async def on_picked(self, user_id: int, picks: Sequence[Picked]) -> None:
-        """Chats the user chose with the picker buttons. Outside the chats stage there is nothing to add them to."""
+    async def on_picked(self, user_id: int, picks: Sequence[Picked]) -> bool:
+        """Chats the user chose with the picker buttons; False outside the chats stage, which has nothing to add
+        them to."""
         async with self._locks[user_id]:
             draft = await self._get(user_id)
             if draft is None or draft.stage != "chats":
-                await self._screen.hide_picker(user_id)  # left from a flow that is over
-                return
+                return False
             t = await self._texts(user_id)
             found: list[str] = []
             notes: list[str] = []
@@ -472,6 +474,7 @@ class AddSubFlow:
                 )
                 found.append(str(ref))
             await self._apply_chats(draft, found, [], t, notes, source="picker")
+            return True
 
     async def _add_chats(self, draft: Draft, text: str, t: Texts) -> None:
         found, bad = extract_chats(text)

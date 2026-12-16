@@ -555,6 +555,11 @@ async def _agent_ask(args: argparse.Namespace) -> int:
             if result.pending is not None:
                 arguments = json.dumps(result.pending.arguments, ensure_ascii=False)
                 print(f"\nproposal, NOT run: {result.pending.tool} {arguments}")
+            if result.question is not None:
+                asked = result.question
+                print(
+                    f"\nquestion: {asked.text}\noptions: {list(asked.options)}, earlier chats and picker: {asked.chats}"
+                )
             for job_id in printer.jobs:
                 job = await previews.wait(args.user, job_id, args.wait)
                 if job is not None and not job.finished:

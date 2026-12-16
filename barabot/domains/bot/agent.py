@@ -21,6 +21,16 @@ conversation next turn. Only the user's newest proposal acts, for a day;
 a newer one takes the buttons off the older cards. The flow keeps no
 other state, like /removesub: the proposal ID travels in the callback data.
 
+Questions. When the agent called ask_user, the turn ends with a
+`Question`: its text with one button per option. A question about chats
+also gets the user's earlier chats as buttons and Telegram's chat picker
+under the message box. A tap, or a chat picked there, is the user's answer:
+the question message shows it, and it goes to the agent as their next
+message, with a note that it answers the question. A message the user
+writes instead closes the question and takes its buttons off. Like a
+proposal, only the newest question acts, for a day (`asks.py`). A tap
+answers Telegram at once; the turn it starts runs after.
+
 Everything the user reads comes from `texts.py`, except the agent's own
 answer, which is in the user's language. A provider failure or a timeout
 gets a short apology, never a traceback.
@@ -31,15 +41,17 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+from collections.abc import Coroutine, Sequence
 from pathlib import Path
 from typing import Any
 
 from barabot.api import BarabotApi, SubscriptionNotFound, SubscriptionRow
 from barabot.core import events
-from barabot.domains.agent import proposals
-from barabot.domains.agent.agent import Agent, PendingCall, TurnResult
-from barabot.domains.bot import language
-from barabot.domains.bot.addsub import Callback, Screen
+from barabot.core.chats import ChatId, Username
+from barabot.domains.agent import asks, proposals
+from barabot.domains.agent.agent import Agent, PendingCall, Question, TurnResult
+from barabot.domains.bot import drafts, language
+from barabot.domains.bot.addsub import Callback, Picked, PickerLabels, Screen
 from barabot.domains.bot.removesub import full_text
 from barabot.domains.bot.texts import Texts, texts
 from barabot.domains.bot.thinking import Draft, Drafts
@@ -51,6 +63,8 @@ log = logging.getLogger(__name__)
 PREFIX = "agent:"
 CONFIRM = PREFIX + "ok:"  # + proposal ID
 CANCEL = PREFIX + "no:"  # + proposal ID
+ANSWER = PREFIX + "ask:"  # + question ID + ":" + the option's index
+MAX_BUTTONS = 10  # options and earlier chats under a question
 
 MAX_ANSWER = 4000  # Telegram allows 4096 characters
 MAX_REPLIED = 1500  # characters of a replied-to message the agent reads
@@ -71,6 +85,10 @@ The user replies to this earlier bot message:
 CONFIRMED = "(The user pressed Confirm on your proposed {tool} call. The bot ran it; the tool returned: {result})"
 CONFIRM_FAILED = "(The user pressed Confirm on your proposed {tool} call. The bot ran it, and it failed: {result})"
 CANCELLED = "(The user pressed Cancel on your proposed {tool} call. Nothing changed.)"
+ANSWERED = 'The user answers your ask_user question "{question}" by tapping a button.'
+PICKED = 'The user answers your ask_user question "{question}" by picking chats in Telegram\'s chat picker.'
+BASIC_GROUP = "{title} (an old basic group: barabot cannot read it; it must be upgraded to a supergroup)"
+PRIVATE_CHANNEL = "{title} (a private channel without a username: barabot needs its invite link)"
 
 
 class _Steps:
@@ -98,6 +116,10 @@ def step(tool: str, arguments: dict[str, Any], t: Texts) -> str:
     match tool:
         case "list_subscriptions":
             return t.step_agent_subscriptions
+        case "list_recent_chats":
+            return t.step_agent_recent_chats
+        case "ask_user":
+            return t.step_agent_ask
         case "preview_subscription":
             chats = arguments.get("chats")
             if isinstance(chats, list) and chats:
@@ -121,10 +143,13 @@ def fit(text: str) -> str:
     return text if len(text) <= MAX_ANSWER else text[: MAX_ANSWER - 1] + "…"
 
 
-def answer_text(result: TurnResult | None, t: Texts) -> str:
-    """What the user reads after a turn: the agent's words, or why there are none."""
+def answer_text(result: TurnResult | None, t: Texts) -> str | None:
+    """What the user reads after a turn: the agent's words, or why there are none; None when its question
+    says it all."""
     if result is not None and result.answer:
         return fit(result.answer)
+    if result is not None and result.question is not None:
+        return None
     if result is None or result.outcome == "failed":
         return t.agent_failed
     if result.pending is not None:
@@ -174,6 +199,41 @@ def _chats(chats: object) -> str:
     return ", ".join(str(chat) for chat in chats) if isinstance(chats, list) else ""
 
 
+def question_options(question: Question, recent: Sequence[drafts.RecentChat]) -> list[asks.Option]:
+    """The buttons of a question: its options, then the user's earlier chats when it asks about chats."""
+    options = [asks.Option(option, option) for option in question.options]
+    if question.chats:
+        named = set(question.options)
+        for chat in recent:
+            ref = str(chat.ref)
+            if ref not in named and chat.label not in named:
+                options.append(asks.Option(chat.label, f"{ref} ({chat.title})" if chat.title else ref))
+    return options[:MAX_BUTTONS]
+
+
+def picked_answer(picks: Sequence[Picked]) -> tuple[list[str], list[str], list[tuple[ChatId | Username, Picked]]]:
+    """What the agent reads of chats picked in Telegram's picker, their labels, and the chats barabot can name."""
+    values: list[str] = []
+    labels: list[str] = []
+    usable: list[tuple[ChatId | Username, Picked]] = []
+    for pick in picks:
+        title = pick.title or str(pick.chat_id)
+        labels.append(title)
+        if pick.basic_group:
+            values.append(BASIC_GROUP.format(title=title))
+            continue
+        if pick.username:
+            ref: ChatId | Username = Username(pick.username.lower())
+        elif pick.broadcast:
+            values.append(PRIVATE_CHANNEL.format(title=title))
+            continue
+        else:
+            ref = ChatId(pick.chat_id)
+        usable.append((ref, pick))
+        values.append(f"{ref} ({pick.title})" if pick.title else str(ref))
+    return values, labels, usable
+
+
 def done_text(call: PendingCall, outcome: ToolOutcome, t: Texts) -> str:
     """The line under a confirmed card."""
     if outcome.is_error:
@@ -196,26 +256,58 @@ class AgentFlow:
         self._screen = screen
         self._drafts = drafts
         self._api = api
+        self._tasks: set[asyncio.Task[None]] = set()
 
     async def on_text(self, user_id: int, text: str, reply_to: int | None = None, replied: str | None = None) -> None:
         """A plain message; `reply_to` the bot message it replies to and `replied` that message's text."""
+        await self._close_questions(user_id)
+        await self._turn(user_id, text, await self._context(user_id, reply_to, replied))
+
+    async def on_picked(self, user_id: int, picks: Sequence[Picked]) -> bool:
+        """Chats picked in Telegram's picker as the answer to the agent's question; False when no question of the
+        user's showed the picker."""
+        ask = await asyncio.to_thread(asks.answer_picked, self._db_path, user_id)
+        if ask is None:
+            return False
+        await self._screen.hide_picker(user_id)
+        values, labels, usable = picked_answer(picks)
+        for ref, pick in usable:  # so the agent's subscription shows the chat by name
+            chat_id = pick.chat_id if isinstance(ref, ChatId) else None
+            await asyncio.to_thread(drafts.remember_chat, self._db_path, ref, pick.title, chat_id)
+        await self._answered(user_id, ask, ", ".join(labels), ", ".join(values), PICKED, "picker")
+        return True
+
+    async def settled(self) -> None:
+        """Wait for the turns that taps started."""
+        while self._tasks:
+            await asyncio.gather(*self._tasks, return_exceptions=True)
+
+    async def _turn(self, user_id: int, text: str, context: str | None) -> None:
         t = await self._texts(user_id)
         draft = self._drafts(user_id)
-        context = await self._context(user_id, reply_to, replied)
         result: TurnResult | None
         try:
             result = await self._agent.turn(user_id, text, _Steps(draft, t), context=context)
         except Exception:
             log.exception("Agent turn for user %d failed", user_id)
             result = None
-        await self._screen.send(user_id, answer_text(result, t))
+        answer = answer_text(result, t)
+        if answer is not None:
+            await self._screen.send(user_id, answer)
         if result is not None and result.pending is not None:
             await self._propose(user_id, result.pending, t)
+        if result is not None and result.question is not None:
+            await self._ask(user_id, result.question, t)
         await draft.close()
 
     async def on_button(self, user_id: int, message_id: int, data: str) -> str | None:
-        """Confirm or Cancel on a proposal. Returns a short notice for the tap, if any."""
+        """Confirm or Cancel on a proposal, or an answer to a question. Returns a short notice for the tap, if any.
+
+        An answer starts the agent's turn in the background, so Telegram hears about the tap at once.
+        """
         t = await self._texts(user_id)
+        if data.startswith(ANSWER):
+            return await self._on_answer(user_id, message_id, data, t)
         action, _, raw_id = data.removeprefix(PREFIX).partition(":")
         decision: proposals.Decision | None = "confirmed" if action == "ok" else "cancelled" if action == "no" else None
         decided = None
@@ -249,6 +341,65 @@ class AgentFlow:
         ]
         message_id = await self._screen.send(user_id, fit(text), buttons)
         await asyncio.to_thread(proposals.shown, self._db_path, proposal.id, message_id)
+
+    async def _ask(self, user_id: int, question: Question, t: Texts) -> None:
+        recent = await asyncio.to_thread(drafts.recent_chats, self._db_path, user_id) if question.chats else []
+        options = question_options(question, recent)
+        ask, closed = await asyncio.to_thread(asks.add, self._db_path, user_id, question.text, options, question.chats)
+        await self._clear(user_id, closed, keep_picker=question.chats)
+        buttons = [[Callback(option.label, f"{ANSWER}{ask.id}:{i}")] for i, option in enumerate(options)]
+        message_id = await self._screen.send(user_id, fit(question.text), buttons or None)
+        await asyncio.to_thread(asks.shown, self._db_path, ask.id, message_id)
+        if question.chats:
+            await self._screen.show_picker(user_id, t.agent_pick_hint, PickerLabels(t.pick_group, t.pick_channel))
+
+    async def _on_answer(self, user_id: int, message_id: int, data: str, t: Texts) -> str | None:
+        raw_id, _, raw_index = data.removeprefix(ANSWER).partition(":")
+        ask = None
+        if raw_id.isdigit() and raw_index.isdigit():
+            ask = await asyncio.to_thread(asks.answer, self._db_path, user_id, int(raw_id))
+        index = int(raw_index) if raw_index.isdigit() else -1
+        if ask is None or index >= len(ask.options):
+            await events.arecord(self._db_path, user_id, "bot", "bot.stale_button", flow="agent")
+            await self._screen.clear_keyboard(user_id, message_id)
+            return t.stale
+        if ask.picker:
+            await self._screen.hide_picker(user_id)
+        option = ask.options[index]
+        self._spawn(self._answered(user_id, ask, option.label, option.value, ANSWERED, "button"))
+        return None
+
+    async def _answered(self, user_id: int, ask: asks.Ask, label: str, value: str, note: str, via: str) -> None:
+        """Show the answer under the question and hand it to the agent as the user's message."""
+        t = await self._texts(user_id)
+        if ask.message_id is not None:
+            await self._screen.edit(
+                user_id, ask.message_id, fit(ask.question + "\n\n" + t.agent_answer.format(answer=label))
+            )
+        await events.arecord(self._db_path, user_id, "bot", "agent.answered", via=via)
+        await self._turn(user_id, value, note.format(question=ask.question[:200]))
+
+    async def _close_questions(self, user_id: int) -> None:
+        closed = await asyncio.to_thread(asks.close, self._db_path, user_id)
+        await self._clear(user_id, closed)
+
+    async def _clear(self, user_id: int, closed: Sequence[asks.Ask], *, keep_picker: bool = False) -> None:
+        """Take the buttons off closed questions, and the picker unless a new question shows it again."""
+        for ask in closed:
+            if ask.message_id is not None:
+                await self._screen.clear_keyboard(user_id, ask.message_id)
+        if not keep_picker and any(ask.picker for ask in closed):
+            await self._screen.hide_picker(user_id)
+
+    def _spawn(self, work: Coroutine[None, None, None]) -> None:
+        task = asyncio.create_task(work)
+        self._tasks.add(task)
+        task.add_done_callback(self._done)
+
+    def _done(self, task: asyncio.Task[None]) -> None:
+        self._tasks.discard(task)
+        if not task.cancelled() and task.exception() is not None:
+            log.error("An agent turn after a tap failed", exc_info=task.exception())
 
     async def _row(self, user_id: int, call: PendingCall) -> SubscriptionRow | None:
         """The subscription a change or removal names, as it is now; None when it is not the user's."""

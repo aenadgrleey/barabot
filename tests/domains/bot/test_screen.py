@@ -159,3 +159,11 @@ def test_a_button_carries_its_colour_and_a_plain_one_none():
     assert danger.style.bg_danger and not danger.style.bg_success and plain.style is None
     assert add.style.bg_primary
     assert bytes(ReplyInlineMarkup(rows))  # Telethon can send it
+
+
+def test_the_agents_picker_has_no_save_and_cancel():
+    from barabot.domains.bot.addsub import PickerLabels
+    from barabot.domains.bot.service import picker
+
+    rows = picker(PickerLabels("Pick a group", "Pick a channel")).rows
+    assert [[button.text for button in row.buttons] for row in rows] == [["Pick a group", "Pick a channel"]]

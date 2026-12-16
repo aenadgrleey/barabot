@@ -66,7 +66,7 @@ from barabot.api import UNSET, ApiError, BarabotApi, SubscriptionRow
 from barabot.core import events
 from barabot.core.config import Config
 from barabot.core.events import Surface
-from barabot.domains.bot import language, reach
+from barabot.domains.bot import drafts, language, reach
 from barabot.domains.bot.drafter import DOMAIN_RULES, EXAMPLES, Example
 from barabot.domains.bot.notifier import BotSender
 from barabot.domains.bot.texts import texts
@@ -143,8 +143,8 @@ AGENT_EXAMPLES = "Examples, a request and its texts (author_not none: leave it o
 
 CHATS = """\
 Ask the user when their side (offering or seeking) is unclear. A subscription only sees the chats it lists; take \
-them from the user as @username, t.me links or folder links (t.me/addlist/...). A new subscription only gets posts \
-that arrive after it is saved.\
+them from the user as @username, t.me links or folder links (t.me/addlist/...); list_recent_chats has the chats \
+of their earlier subscriptions to offer. A new subscription only gets posts that arrive after it is saved.\
 """
 
 PREVIEW = """\
@@ -292,6 +292,16 @@ def build_server(
         if blocked:
             result["notifications_blocked"] = blocked
         return result
+
+    @server.tool(annotations=ToolAnnotations(read_only_hint=True))
+    async def list_recent_chats() -> dict[str, Any]:
+        """Chats the user named in their subscriptions, removed subscriptions included, the newest first.
+
+        Offer them when the user has not said which chats to watch. Pass a chat's `chat` value to the other tools.
+        """
+        user_id = await called("list_recent_chats")
+        recent = await asyncio.to_thread(drafts.recent_chats, db_path, user_id)
+        return {"chats": [{"chat": str(chat.ref), "title": chat.title} for chat in recent]}
 
     @server.tool(annotations=ToolAnnotations(read_only_hint=False, destructive_hint=False, idempotent_hint=False))
     async def add_subscription(

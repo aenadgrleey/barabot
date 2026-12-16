@@ -1102,8 +1102,8 @@ def test_a_reply_keyboard_left_without_a_draft_goes_on_its_next_tap(db):
 
     flow, screen = chats_stage(db)
     drafts.delete(db, USER)
-    run(flow.on_picked(USER, [Picked(-1003, "C", "chat_c", broadcast=False)]))
-    assert screen.picker is None
+    # Not the flow's: the service hands it to the agent's question, or hides the picker.
+    assert not run(flow.on_picked(USER, [Picked(-1003, "C", "chat_c", broadcast=False)]))
 
 
 def test_the_chats_stage_keeps_one_chats_message_that_moves_under_each_addition(db):

@@ -23,7 +23,8 @@ belong to the MCP connector. A `chats` row named by a folder link becomes
 `previews` holds preview jobs and their results, `preview_chats` the chats
 each one reads, see barabot/domains/processor/preview.py. The bot's agent
 keeps each user's recent conversation in `agent_messages`, the changes it
-proposed in `agent_proposals` and its model requests in `agent_usage`,
+proposed in `agent_proposals`, the questions it asked with buttons in
+`agent_asks` and its model requests in `agent_usage`,
 see barabot/domains/agent.
 
 A listing's identity is derived by the schema, not by Python. Each
@@ -475,6 +476,23 @@ CREATE TABLE IF NOT EXISTS agent_proposals (
     decided_at TEXT
 );
 CREATE INDEX IF NOT EXISTS agent_proposals_by_user ON agent_proposals (user_id, id);
+
+-- A question the bot's agent asked with buttons (its ask_user tool), until the user taps an option,
+-- picks a chat in Telegram's picker (picker = 1) or writes something else. Only the newest acts, for a day.
+--   options  JSON list of objects: label, the button text, and value, what a tap sends the agent
+--   status   pending | answered | closed (the user wrote something else, or a newer question came)
+CREATE TABLE IF NOT EXISTS agent_asks (
+    id          INTEGER PRIMARY KEY,
+    user_id     INTEGER NOT NULL,
+    question    TEXT    NOT NULL,
+    options     TEXT    NOT NULL,
+    picker      INTEGER NOT NULL DEFAULT 0,
+    message_id  INTEGER,
+    status      TEXT    NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'answered', 'closed')),
+    created_at  TEXT    NOT NULL DEFAULT (datetime('now')),
+    answered_at TEXT
+);
+CREATE INDEX IF NOT EXISTS agent_asks_by_user ON agent_asks (user_id, id);
 
 -- Everyone who ever acted, one row per Telegram user. events.insert adds the
 -- row with the user's first event; barabot/domains/bot/new_users.py announces it.

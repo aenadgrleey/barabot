@@ -133,7 +133,7 @@ EVENTS: dict[str, str] = {
     "agent.turn": (
         "The agent answered a message that no command and no draft took. props: rounds (model requests), "
         "tools (the tools it called, in order; a tool that waits for Confirm included), outcome (answered, "
-        "proposed: a change waits for Confirm, round_cap: it ran out of tool rounds, failed: the model could not "
+        "proposed: a change waits for Confirm, asked: a question with buttons waits for the user, round_cap: it ran out of tool rounds, failed: the model could not "
         "be reached or the turn timed out), reply (the message replied to a bot message), cli (run from "
         "`python -m barabot agent ask`)"
     ),
@@ -141,6 +141,10 @@ EVENTS: dict[str, str] = {
         "Confirm on a change the agent proposed; the bot ran the tool. props: tool, ok (the tool succeeded)"
     ),
     "agent.cancelled": "Cancel on a change the agent proposed. props: tool",
+    "agent.answered": (
+        "The user answered a question the agent asked with buttons; the agent's turn on it follows. props: via "
+        "(button: tapped an option or an earlier chat, picker: picked chats in Telegram's chat picker)"
+    ),
     # MCP.
     "mcp.connected": "The user finished the connector's Telegram login",
     "mcp.tool": (

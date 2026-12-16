@@ -205,6 +205,7 @@ def test_full_flow_logs_in_through_telegram_and_manages_own_subscriptions(client
     names = {tool["name"] for tool in rpc(client, access, "tools/list").json()["result"]["tools"]}
     assert names == {
         "list_subscriptions",
+        "list_recent_chats",
         "add_subscription",
         "update_subscription",
         "remove_subscription",

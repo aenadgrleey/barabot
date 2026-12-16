@@ -11,7 +11,16 @@ from mcp.server.auth.middleware.auth_context import get_access_token
 
 from barabot.core.db import connect, migrate, transaction
 from barabot.domains.agent import history
-from barabot.domains.agent.agent import AWAITING, ONE_CHANGE, ROUND_CAP, Agent, system_prompt
+from barabot.domains.agent.agent import (
+    ASKED,
+    AWAITING,
+    ONE_CHANGE,
+    ONE_WAIT,
+    ROUND_CAP,
+    Agent,
+    Question,
+    system_prompt,
+)
 from barabot.domains.agent.model import Message, Reply, ToolCall, ToolSpec
 from barabot.domains.bot import subscriptions
 from barabot.domains.bot.drafter import ModelFailed
@@ -165,6 +174,15 @@ def test_a_preview_the_agent_starts_is_a_bot_job(db):
     outcome = run(tools.call(USER, "preview_subscription", {"author": "сдаёт", "query": "квартира", "chats": ["@a"]}))
     assert not outcome.is_error and outcome.structured and outcome.structured["status"] == "done"
     assert previews.started[0]["surface"] == "bot"
+
+
+def test_recent_chats_are_the_users_own_removed_subscriptions_included(db):
+    first = add(db)
+    subscriptions.save(db, user_id=USER, author="сдаёт комнату", query="комната", chats=["@rooms"])
+    subscriptions.deactivate(db, first, user_id=USER)
+    subscriptions.save(db, user_id=OTHER, author="сдаёт", query="дом", chats=["@houses"])
+    outcome = run(LocalTools(make_server(db)).call(USER, "list_recent_chats", {}))
+    assert outcome.structured == {"chats": [{"chat": "@rooms", "title": None}, {"chat": "@flats", "title": None}]}
 
 
 # --- the loop -------------------------------------------------------------
@@ -370,3 +388,44 @@ def test_the_openrouter_body_carries_the_tools():
     ]
     assert body["provider"] == {"require_parameters": True}
     assert "response_format" not in body
+
+
+# --- questions ------------------------------------------------------------
+
+
+def test_ask_user_ends_the_turn_with_a_question(db):
+    ask = call("ask_user", {"question": " Which chats? ", "options": ["@a", "@a", " ", "@b"], "chats": True})
+    agent = make_agent(db, reply("Let me ask.", ask), reply("never requested"))
+
+    result = run(agent.turn(USER, "find me a flat", Steps()))
+
+    assert (result.outcome, result.answer, result.rounds) == ("asked", "Let me ask.", 1)
+    assert result.question == Question("Which chats?", ("@a", "@b"), True)
+    assert "ask_user" in [spec.name for spec in agent.fake.requests[0][2]]
+    assert len(agent.fake.requests) == 1
+    assert history.load(db, USER)[-1] == {"role": "tool", "tool_call_id": "call_ask_user", "content": ASKED}
+    assert [e["name"] for e in events_of(db)] == ["agent.turn"]
+    assert events_of(db)[0]["props"]["outcome"] == "asked"
+
+
+def test_a_question_without_options_goes_back_and_a_turn_waits_for_one_thing(db):
+    agent = make_agent(db, reply(None, call("ask_user", {"question": "Which?"})), reply("ok"))
+    result = run(agent.turn(USER, "hi", Steps()))
+    assert (result.outcome, result.question) == ("answered", None)
+    assert agent.fake.requests[1][1][-1]["content"] == "Error: give options to tap, or chats: true"
+
+    add_call = call("add_subscription", {"author": "сдаёт квартиру", "query": "2 комнаты", "chats": ["@ns"]})
+    ask = call("ask_user", {"question": "Sure?", "options": ["yes"]}, "call_2")
+    agent = make_agent(db, reply(None, add_call, ask), reply("Press Confirm."))
+    result = run(agent.turn(USER, "add it", Steps()))
+    assert (result.outcome, result.question) == ("proposed", None)
+    assert result.pending is not None
+    assert [m["content"] for m in agent.fake.requests[1][1] if m["role"] == "tool"][-2:] == [AWAITING, ONE_WAIT]
+
+
+def test_the_prompt_tells_the_agent_to_ask_with_buttons_and_ask_user_needs_no_confirm(db):
+    agent = make_agent(db, reply("ok"))
+    run(agent.turn(USER, "hi", Steps()))
+    system, _, _ = agent.fake.requests[0]
+    assert "call ask_user instead of asking in text" in system
+    assert "add_subscription, update_subscription, remove_subscription do not run" in system

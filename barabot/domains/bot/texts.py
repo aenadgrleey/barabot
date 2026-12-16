@@ -151,8 +151,12 @@ class Texts:
     agent_confirm_hint: str  # under a proposal
     agent_cancelled: str
     agent_change_failed: str  # {error}
+    agent_pick_hint: str  # with the chat picker under an agent's question about chats
+    agent_answer: str  # {answer}; under a question the user answered
     step_agent_thinking: str
     step_agent_subscriptions: str
+    step_agent_recent_chats: str
+    step_agent_ask: str
     step_agent_preview: str  # {chats}
     step_agent_preview_saved: str  # {id}
     step_agent_get_preview: str
@@ -353,8 +357,12 @@ EN = Texts(
     agent_confirm_hint="Nothing changes until you press Confirm.",
     agent_cancelled="Cancelled. Nothing changed.",
     agent_change_failed="Couldn't do it: {error}",
+    agent_pick_hint="Or pick another chat with the buttons under the message box.",
+    agent_answer="Your answer: {answer}",
     step_agent_thinking="Thinking",
     step_agent_subscriptions="Reading your subscriptions",
+    step_agent_recent_chats="Looking at your earlier chats",
+    step_agent_ask="Preparing a question",
     step_agent_preview="Checking recent posts in {chats}",
     step_agent_preview_saved="Checking recent posts for #{id}",
     step_agent_get_preview="Looking up the preview",
@@ -556,8 +564,12 @@ RU = Texts(
     agent_confirm_hint="Ничего не изменится, пока вы не нажмёте «Подтвердить».",
     agent_cancelled="Отменено. Ничего не изменилось.",
     agent_change_failed="Не получилось: {error}",
+    agent_pick_hint="Или выберите другой чат кнопками под полем ввода.",
+    agent_answer="Ваш ответ: {answer}",
     step_agent_thinking="Думаю",
     step_agent_subscriptions="Смотрю ваши подписки",
+    step_agent_recent_chats="Смотрю ваши прежние чаты",
+    step_agent_ask="Готовлю вопрос",
     step_agent_preview="Проверяю недавние объявления в {chats}",
     step_agent_preview_saved="Проверяю недавние объявления для подписки №{id}",
     step_agent_get_preview="Смотрю результат проверки",

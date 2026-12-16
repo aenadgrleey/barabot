@@ -8,6 +8,8 @@
         a tool that is not read-only does not run: the first such call
           becomes the turn's `PendingCall`, and the model is told it waits
           for the user's Confirm; any further one is refused
+        ask_user, the agent's own tool, ends the turn with a question the
+          surface shows with buttons; the answer is the user's next message
       store the turn, record `agent.turn`
 
 Every model request is charged to the user under the `agent` spend source
@@ -27,6 +29,10 @@ Failure. A provider error or a turn longer than TURN_TIMEOUT gives outcome
 `failed` and no answer; the surface apologises. The stored conversation
 keeps the user's message and only complete tool rounds, so the next turn
 sends the model a well-formed history.
+
+ask_user is the one tool that is not the connector's: a user's own agent
+asks in its own client, while the bot has buttons and Telegram's chat
+picker. A turn holds one thing for the user, a change or a question.
 
 Tool arguments are checked against the tool's input schema for required
 and unknown fields before a call is held for Confirm, so a call the user
@@ -60,7 +66,7 @@ TURN_TIMEOUT = 150.0  # seconds; a preview tool waits up to 20 of them
 MAX_TOOL_RESULT = 12_000  # characters of one tool result the model reads in the turn that called it
 MAX_MESSAGE = 2000  # characters of one user message the agent reads
 
-Outcome = Literal["answered", "proposed", "round_cap", "failed"]
+Outcome = Literal["answered", "proposed", "asked", "round_cap", "failed"]
 
 AGENT_INTRO = """\
 You are Barabot's assistant inside its Telegram bot. The user writes to you in their own words instead of \
@@ -75,6 +81,11 @@ Changes wait for the user. {changes} do not run when you call them: the bot show
 Confirm and Cancel buttons and runs exactly that call only on Confirm. Their result says so. Then tell the user \
 in a line what you prepared and that it waits for their Confirm; never say it is done. Propose one change per \
 turn. A later message tells you whether the user confirmed and what the tool returned.
+
+Ask with buttons. When the user has to choose, call ask_user instead of asking in text: the bot shows your \
+question with the options as buttons. With chats: true it also offers the chats of their earlier subscriptions and \
+Telegram's chat picker, so use that when you need chats they have not named. ask_user ends your turn; the answer \
+comes as their next message. Do not ask what the user already said.
 
 preview_subscription returns a job_id instead of a result when barabot still has to join a chat or read it. Then \
 tell the user the result will come as a separate bot message, and do not call get_preview again in this turn.
@@ -92,6 +103,40 @@ AWAITING = (
 )
 ONE_CHANGE = "Not run: another change already waits for the user's Confirm in this turn. Propose one change at a time."
 ROUND_CAP = "Not run: the turn ran out of tool calls."
+ONE_WAIT = "Not run: this turn already waits for the user, with a change to confirm or a question. One at a time."
+ASKED = "Shown to the user with buttons. Their answer comes as their next message; end your turn now."
+
+ASK_USER = "ask_user"
+MAX_OPTIONS = 8
+MAX_OPTION = 40  # characters of an option's button
+ASK_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "question": {"type": "string", "description": "The question, a line or two in the user's language"},
+        "options": {
+            "type": "array",
+            "items": {"type": "string"},
+            "maxItems": MAX_OPTIONS,
+            "description": f"Short answers to tap, at most {MAX_OPTIONS}, each under {MAX_OPTION} characters",
+        },
+        "chats": {
+            "type": "boolean",
+            "description": "Also offer the chats of the user's earlier subscriptions and Telegram's chat picker",
+        },
+    },
+    "required": ["question"],
+    "additionalProperties": False,
+}
+ASK_TOOL = LocalTool(
+    name=ASK_USER,
+    description=(
+        "Ask the user a question with buttons and end your turn; their answer comes as their next message. For a "
+        "choice among a few answers, such as the side of the deal or which chats to watch. The user can also write "
+        "something else."
+    ),
+    input_schema=ASK_SCHEMA,
+    read_only=True,
+)
 
 
 @dataclass(frozen=True)
@@ -103,12 +148,22 @@ class PendingCall:
 
 
 @dataclass(frozen=True)
+class Question:
+    """An ask_user call: the question the surface shows with buttons."""
+
+    text: str
+    options: tuple[str, ...]
+    chats: bool  # offer the user's earlier chats and the chat picker too
+
+
+@dataclass(frozen=True)
 class TurnResult:
     answer: str | None  # None when the model gave no text: failed, or capped without one
     pending: PendingCall | None
     outcome: Outcome
     rounds: int
     tools: tuple[str, ...]  # every tool the model called, in order
+    question: Question | None = None
 
 
 class Observer(Protocol):
@@ -138,6 +193,21 @@ def user_message(text: str, context: str | None = None) -> Message:
     return {"role": "user", "content": f"{context}\n\nThe user's message:\n{text}" if context else text}
 
 
+def question(arguments: dict[str, Any]) -> Question | str:
+    """The question an ask_user call asks, or what is wrong with its arguments."""
+    text = arguments.get("question")
+    raw = arguments.get("options") or []
+    if not isinstance(text, str) or not text.strip():
+        return "Error: give the question"
+    if not isinstance(raw, list) or not all(isinstance(option, str) for option in raw):
+        return "Error: options must be a list of strings"
+    options = tuple(dict.fromkeys(option.strip()[:MAX_OPTION] for option in raw if option.strip()))[:MAX_OPTIONS]
+    chats = arguments.get("chats") is True
+    if not options and not chats:
+        return "Error: give options to tap, or chats: true"
+    return Question(text.strip(), options, chats)
+
+
 def argument_errors(schema: dict[str, Any], arguments: dict[str, Any]) -> list[str]:
     """Missing required fields and fields the tool does not have."""
     properties = schema.get("properties") or {}
@@ -156,7 +226,9 @@ class Agent:
         *,
         max_rounds: int = MAX_ROUNDS,
         timeout: float = TURN_TIMEOUT,
+        ask: bool = True,
     ) -> None:
+        """`ask`: offer ask_user, the surface shows its questions."""
         self._model = model
         self._tools = tools
         self._budget = budget
@@ -165,6 +237,7 @@ class Agent:
         self._timeout = timeout
         self._locks: defaultdict[int, asyncio.Lock] = defaultdict(asyncio.Lock)
         self._listed: list[LocalTool] | None = None
+        self._ask = ask
 
     @property
     def model(self) -> str:
@@ -200,7 +273,7 @@ class Agent:
                     result = await loop.run()
             except (ModelFailed, TimeoutError) as exc:
                 log.warning("Agent turn for user %d failed after %d round(s): %s", user_id, loop.rounds, exc)
-                result = TurnResult(None, loop.pending, "failed", loop.rounds, tuple(loop.called))
+                result = TurnResult(None, loop.pending, "failed", loop.rounds, tuple(loop.called), loop.question)
                 new[:] = _complete(new)
             await asyncio.to_thread(history.append, self._db_path, user_id, new)
             await events.arecord(
@@ -230,7 +303,7 @@ class Agent:
 
     async def _list(self) -> list[LocalTool]:
         if self._listed is None:
-            self._listed = await self._tools.tools()
+            self._listed = [*await self._tools.tools(), *([ASK_TOOL] if self._ask else [])]
         return self._listed
 
 
@@ -259,6 +332,10 @@ class _Loop:
         self.rounds = 0
         self.called: list[str] = []
         self.pending: PendingCall | None = None
+        self.question: Question | None = None
+
+    def result(self, answer: str | None, outcome: Outcome) -> TurnResult:
+        return TurnResult(answer, self.pending, outcome, self.rounds, tuple(self.called), self.question)
 
     async def run(self) -> TurnResult:
         agent = self.agent
@@ -275,15 +352,16 @@ class _Loop:
             )
             self.new.append(reply.to_message())
             if not reply.tool_calls:
-                outcome: Outcome = "proposed" if self.pending else "answered"
-                return TurnResult(reply.content, self.pending, outcome, self.rounds, tuple(self.called))
+                return self.result(reply.content, "proposed" if self.pending else "answered")
             if self.rounds >= agent._max_rounds:
                 self.called += [call.name for call in reply.tool_calls]
                 self.new += [_tool_message(call.id, ROUND_CAP) for call in reply.tool_calls]
-                return TurnResult(reply.content, self.pending, "round_cap", self.rounds, tuple(self.called))
+                return self.result(reply.content, "round_cap")
             for call in reply.tool_calls:
                 self.called.append(call.name)
                 self.new.append(_tool_message(call.id, await self._call(call.name, call.arguments)))
+            if self.question is not None:  # the answer is the user's next message, not another request
+                return self.result(reply.content, "asked")
 
     async def _call(self, name: str, raw_arguments: str) -> str:
         """What the model gets back for one tool call."""
@@ -297,10 +375,20 @@ class _Loop:
         if not isinstance(arguments, dict):
             return "Error: the arguments must be a JSON object"
         await self.observer.tool(name, arguments, tool.read_only)
+        if name == ASK_USER:
+            asked = question(arguments)
+            if isinstance(asked, str):
+                return asked
+            if self.pending is not None or self.question is not None:
+                return ONE_WAIT
+            self.question = asked
+            return ASKED
         if not tool.read_only:
             errors = argument_errors(tool.input_schema, arguments)
             if errors:
                 return "Error: " + "; ".join(errors)
+            if self.question is not None:
+                return ONE_WAIT
             if self.pending is not None:
                 return ONE_CHANGE
             self.pending = PendingCall(name, arguments)

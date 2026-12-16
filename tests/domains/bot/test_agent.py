@@ -9,8 +9,8 @@ from barabot.api import BarabotApi
 from barabot.core.db import connect, migrate, transaction
 from barabot.domains.agent import history, proposals
 from barabot.domains.bot import language, subscriptions
-from barabot.domains.bot.addsub import Callback
-from barabot.domains.bot.agent import CANCEL, CONFIRM, AgentFlow
+from barabot.domains.bot.addsub import Callback, Picked, PickerLabels
+from barabot.domains.bot.agent import ANSWER, CANCEL, CONFIRM, AgentFlow
 from barabot.domains.bot.drafter import ModelFailed
 from barabot.domains.bot.texts import EN, RU
 from tests.core.test_events import events_of
@@ -270,3 +270,80 @@ def test_a_preview_started_by_the_agent_reaches_the_user_in_full_later(db):
     finished = job.__class__(**{**job.__dict__, "status": DONE, "result": replay(replayed(1))})
     run(PreviewPointer(db, sender)(finished))
     assert sender.sent[0][1].startswith('Preview of "квартира", last 24 h')
+
+
+# --- questions ------------------------------------------------------------
+
+ASK_CHATS = call("ask_user", {"question": "Which chats should I watch?", "options": ["@nsbaraholka"], "chats": True})
+
+
+def tap_and_wait(flow, message_id, data, user_id=USER):
+    async def tap():
+        notice = await flow.on_button(user_id, message_id, data)
+        await flow.settled()
+        return notice
+
+    return run(tap())
+
+
+def test_a_question_offers_its_options_earlier_chats_and_the_picker_and_a_tap_answers_it(db):
+    add(db)  # @flats, an earlier chat
+    flow, screen, steps, agent = make_flow(db, reply(None, ASK_CHATS), reply("Watching @flats then."))
+
+    run(flow.on_text(USER, "find me a flat"))
+
+    question_id = screen.sent[-1]
+    text, keyboard = screen.messages[question_id]
+    assert len(screen.sent) == 1  # no empty answer before the question
+    assert text == "Which chats should I watch?"
+    assert [[button.text for button in row] for row in keyboard] == [["@nsbaraholka"], ["@flats"]]
+    assert screen.picker == (EN.agent_pick_hint, PickerLabels(EN.pick_group, EN.pick_channel))
+    assert steps == [EN.step_agent_thinking, EN.step_agent_ask, "<stop>"]
+
+    assert tap_and_wait(flow, question_id, keyboard[1][0].data, OTHER) == EN.stale
+    assert tap_and_wait(flow, question_id, keyboard[1][0].data) is None
+
+    assert screen.messages[question_id] == (text + "\n\n" + EN.agent_answer.format(answer="@flats"), [])
+    assert screen.picker is None
+    assert screen.last() == ("Watching @flats then.", [])
+    answer = agent.fake.requests[1][1][-1]["content"]
+    assert "by tapping a button" in answer and answer.endswith("The user's message:\n@flats")
+    assert tap_and_wait(flow, question_id, keyboard[0][0].data) == EN.stale
+    assert [e["props"] for e in events_of(db) if e["name"] == "agent.answered"] == [{"via": "button"}]
+
+
+def test_writing_instead_of_tapping_closes_the_question(db):
+    flow, screen, _, agent = make_flow(db, reply(None, ASK_CHATS), reply("ok"))
+    run(flow.on_text(USER, "find me a flat"))
+    question_id = screen.sent[-1]
+    data = screen.messages[question_id][1][0][0].data
+    assert data == f"{ANSWER}1:0"
+
+    run(flow.on_text(USER, "@other_chat"))
+
+    assert screen.messages[question_id][1] == []
+    assert screen.picker is None
+    assert agent.fake.requests[1][1][-1]["content"] == "@other_chat"
+    assert tap_and_wait(flow, question_id, data) == EN.stale
+
+
+def test_chats_picked_in_telegrams_picker_answer_the_question(db):
+    flow, screen, _, agent = make_flow(db, reply(None, ASK_CHATS), reply("Got it."))
+    run(flow.on_text(USER, "find me a flat"))
+    question_id = screen.sent[-1]
+    picks = [
+        Picked(-1001, "Flats Prague", "Flats_Prague", broadcast=False),
+        Picked(-1000000000888, "Closed", None, broadcast=True),
+    ]
+
+    assert run(flow.on_picked(USER, picks))
+
+    assert screen.picker is None
+    assert screen.messages[question_id][0].endswith(EN.agent_answer.format(answer="Flats Prague, Closed"))
+    answer = agent.fake.requests[1][1][-1]["content"]
+    assert "Telegram's chat picker" in answer
+    assert answer.endswith(
+        "@flats_prague (Flats Prague), Closed (a private channel without a username: barabot needs its invite link)"
+    )
+    assert screen.last() == ("Got it.", [])
+    assert not run(flow.on_picked(USER, picks))  # nothing asks any more

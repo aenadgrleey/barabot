@@ -25,8 +25,10 @@ Every private message goes through `_on_message`, which routes it:
 Commands stay available to every user in agent mode: the agent only takes
 the text that no command and no draft claims. Button taps with the
 `addsub:` prefix go to the flow, `rmsub:` taps to /removesub, `agent:`
-taps (Confirm and Cancel on a change the agent proposed) to the agent
-flow, `lang:` taps to /lang.
+taps (Confirm and Cancel on a change the agent proposed, and the answers
+to its questions) to the agent flow, `lang:` taps to /lang. Chats picked
+with Telegram's chat picker go to the /addsub draft, else to a question
+of the agent's that showed the picker.
 
 The bot answers in the user's language, see `language.py`. Every message
 carries the user's Telegram language, which the bot follows until /lang.
@@ -163,7 +165,7 @@ MAX_PICKS = 10  # chats one tap of a picker button can bring
 
 def picker(labels: PickerLabels) -> ReplyKeyboardMarkup:
     """Two keyboard buttons that open Telegram's chat picker, which lists the user's own groups or channels,
-    then a green Save and a Cancel, which send their labels as messages."""
+    then a green Save and a Cancel, which send their labels as messages, when the labels have them."""
 
     def button(label: str, button_id: int, peer_type) -> KeyboardButton:
         return KeyboardButton(
@@ -171,21 +173,25 @@ def picker(labels: PickerLabels) -> ReplyKeyboardMarkup:
             InputButtonTypeRequestPeer(button_id, peer_type, MAX_PICKS, name_requested=True, username_requested=True),
         )
 
-    return ReplyKeyboardMarkup(
-        [
-            KeyboardButtonRow(
-                [
-                    button(labels.group, PICK_GROUP, RequestPeerTypeChat()),
-                    button(labels.channel, PICK_CHANNEL, RequestPeerTypeBroadcast()),
-                ]
-            ),
+    rows = [
+        KeyboardButtonRow(
+            [
+                button(labels.group, PICK_GROUP, RequestPeerTypeChat()),
+                button(labels.channel, PICK_CHANNEL, RequestPeerTypeBroadcast()),
+            ]
+        )
+    ]
+    if labels.save and labels.cancel:
+        rows.append(
             KeyboardButtonRow(
                 [
                     KeyboardButton(labels.save, ButtonTypeDefault(), style("success")),
                     KeyboardButton(labels.cancel, ButtonTypeDefault()),
                 ]
-            ),
-        ],
+            )
+        )
+    return ReplyKeyboardMarkup(
+        rows,
         resize=True,
         persistent=True,
     )
@@ -360,7 +366,9 @@ class BotService:
         user_id, action = answer
         try:
             await self._record(user_id, "bot.picked", chats=len(action.peers))
-            await self.addsub.on_picked(user_id, picked(action))
+            chats = picked(action)
+            if not await self.addsub.on_picked(user_id, chats) and not await self.agent.on_picked(user_id, chats):
+                await self._screen.hide_picker(user_id)  # left from a flow that is over
         except Exception:
             log.exception("Could not handle the chats picked by user %d", user_id)
 
