@@ -52,6 +52,7 @@ from barabot.domains.budget import Budget
 from barabot.domains.processor.matching import (
     DOES_NOT_FIT,
     FITS,
+    FITS_MIN,
     UNCLEAR,
     DeciderUnavailable,
     Decision,
@@ -98,7 +99,12 @@ def build_questions(subscriptions: Sequence[Subscription], limit: int) -> tuple[
 
 
 def read_decisions(
-    answers, subscriptions: Sequence[Subscription], author_key: dict[int, str], round: int, decider: str = ""
+    answers,
+    subscriptions: Sequence[Subscription],
+    author_key: dict[int, str],
+    round: int,
+    decider: str = "",
+    fits_min: float = FITS_MIN,
 ) -> list[Decision]:
     decisions = []
     for sub in subscriptions:
@@ -113,6 +119,7 @@ def read_decisions(
                 round=round,
                 p_fits=p_fits,
                 decider=decider,
+                fits_min=fits_min,
             )
         )
     return decisions
@@ -130,6 +137,7 @@ class SystemOneDecider:
     image_price_per_m_input: ClassVar[float]  # the same for the input tokens of photos
     images: ClassVar[ImageSpec]
     max_questions: ClassVar[int]
+    fits_min: ClassVar[float] = FITS_MIN  # P(fits) a match needs
 
     def __init__(self, client: AsyncTypeSafeClient, budget: Budget, model: str) -> None:
         self._client = client
@@ -195,7 +203,9 @@ class SystemOneDecider:
             output_tokens=output_tokens,
             image_tokens=self._image_tokens(answers) if photos else 0,
         )
-        return read_decisions(answers, subscriptions, author_key, round=round, decider=self.name)
+        return read_decisions(
+            answers, subscriptions, author_key, round=round, decider=self.name, fits_min=self.fits_min
+        )
 
     async def aclose(self) -> None:
         await self._client.aclose()

@@ -41,7 +41,7 @@ The decider also logs `Sending 4 of N photos to jev` (or `to subq`) each time it
 
 ## Other known gaps
 
-- **Thresholds are tuned on Jev.** `AUTHOR_MIN` and `FITS_MIN` in `processor/matching.py` apply to every decider. SubQ Snap may spread its probabilities differently; check its matches near the thresholds before trusting them. `matches` does not record which model decided; tell them apart by `decided_at` and the time `DECIDER` changed.
+- **Snap's threshold is tuned on 30 matches.** SubQ Snap needs P(fits) of 0.5, Jev 0.65. Snap's value comes from [bench/matcher](../bench/matcher/README.md), whose labels no person has reviewed, and `AUTHOR_MIN` is still Jev's for both. Fix: collect users' verdicts on listings and re-tune on them.
 
 - **Media is never cleaned up.** The scraper downloads every photo of every album, including the ones Jev never sees. Two busy chats produced about 60 MB in the first minutes of backfill, a few hundred MB a day. Fix: delete files of decided versions after a retention period, or download only the first `max_images` photos of an album.
 - **Forum topics are ignored.** @serbska_baraholka is a forum; the topic (for example "sell" vs "buy" vs chat) is not passed to Jev. Some messages there are just a link to another post in the topic, which Jev answers as unclear.

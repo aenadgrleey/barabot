@@ -47,6 +47,9 @@ log = logging.getLogger(__name__)
 BASE_URL = "https://api.subq.ai"  # the SDK appends /v1/systemone
 MODEL = "subq-snap-1.3"  # pinned; the alias subq-snap-latest moves. SubQ deprecated 1.2, shutdown date 2026-12-07
 MAX_QUESTIONS = 128
+# Lower than Jev's FITS_MIN: on the real posts of bench/matcher 0.65 missed 3 of 30 matches,
+# 0.5 missed none, and both let the same 3 wrong ones through.
+SNAP_FITS_MIN = 0.5
 # USD, list prices from the docs.subq.ai models page; output is free. SubQ halves
 # both until 2026-12-27 23:59 PST, so spend recorded before then is overstated.
 PRICE_PER_M_INPUT = 0.04
@@ -85,6 +88,7 @@ class SubqDecider(SystemOneDecider):
     image_price_per_m_input = IMAGE_PRICE_PER_M_INPUT
     images = SUBQ_IMAGES
     max_questions = MAX_QUESTIONS
+    fits_min = SNAP_FITS_MIN
 
     def __init__(self, client: AsyncTypeSafeClient, budget: Budget, model: str = MODEL) -> None:
         super().__init__(client, budget, model)

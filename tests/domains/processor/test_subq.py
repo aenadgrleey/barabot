@@ -12,7 +12,7 @@ from typesafe_sdk import TypeSafeAPIConnectionError
 from barabot.core.db import migrate
 from barabot.domains.budget import JEV, START, SUBQ, Budget
 from barabot.domains.processor.matching import DeciderUnavailable, Decision
-from barabot.domains.processor.subq import BASE_URL, MODEL, SUBQ_IMAGES, SubqDecider, make_client
+from barabot.domains.processor.subq import BASE_URL, MODEL, SNAP_FITS_MIN, SUBQ_IMAGES, SubqDecider, make_client
 from barabot.domains.processor.systemone import PROMPT_HASH
 from tests.domains.processor.test_jev import RENT, RENT_2, FakeClient
 
@@ -29,7 +29,7 @@ def budget(tmp_path: Path) -> Budget:
 def test_text_round_sends_text_only_and_is_charged_at_the_subq_price(budget):
     client = FakeClient()
     decisions = asyncio.run(SubqDecider(client, budget).decide("Сдаю 2+kk", [RENT, RENT_2]))
-    assert decisions[0] == Decision(1, 0.97, "fits", 0.8, 1, p_fits=0.8, decider=NAME)
+    assert decisions[0] == Decision(1, 0.97, "fits", 0.8, 1, p_fits=0.8, decider=NAME, fits_min=SNAP_FITS_MIN)
     for request in client.requests:
         assert (request["state"], request["model"], request["body"]) == ({"text": "Сдаю 2+kk"}, MODEL, None)
     # Snap's answers depend on their neighbours, so every subscription is asked alone
@@ -95,7 +95,7 @@ def test_the_client_posts_uncompressed_json_to_subq(tmp_path: Path):
     photo.write_bytes(b"jpeg")
     budget = Budget(db, active=SUBQ, limit_usd=None, prices={SUBQ: 0.04}, image_prices={SUBQ: 0.08})
     decisions = asyncio.run(SubqDecider(client, budget).decide("Сдаю", [RENT], [photo]))
-    assert decisions == [Decision(1, 0.9, "fits", 0.9, 2, p_fits=0.9, decider=NAME)]
+    assert decisions == [Decision(1, 0.9, "fits", 0.9, 2, p_fits=0.9, decider=NAME, fits_min=SNAP_FITS_MIN)]
     request = seen[0]
     assert str(request.url) == f"{BASE_URL}/v1/systemone"
     assert request.headers["Authorization"] == "Bearer subq-key"

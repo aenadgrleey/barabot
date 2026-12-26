@@ -8,7 +8,7 @@ whether the message fits its query. `ListingProcessor` talks only to the
 `barabot.domains.processor.jev.JevDecider`.
 
 A subscription matches when its author role is at least AUTHOR_MIN and its
-query answer is "fits" with P(fits) at least FITS_MIN. "unclear" with a
+query answer is "fits" with P(fits) at least the decider's threshold, FITS_MIN unless it sets its own. "unclear" with a
 passing role means the text was not enough; the processor asks again with
 photos. It also shows the photos of every text match, and drops the match
 only when they say "does_not_fit", see `confirm`.
@@ -65,10 +65,11 @@ class Decision:
     # saved in matches.decider. Part of the step's output, so a run recovered after
     # a deploy keeps the name of the decider that actually answered.
     decider: str = ""
+    fits_min: float = FITS_MIN  # the decider's threshold for p_fits
 
     @property
     def matched(self) -> bool:
-        return self.author_p >= AUTHOR_MIN and self.choice == FITS and self.p_fits >= FITS_MIN
+        return self.author_p >= AUTHOR_MIN and self.choice == FITS and self.p_fits >= self.fits_min
 
     @property
     def needs_photos(self) -> bool:
