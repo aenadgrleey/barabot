@@ -8,9 +8,10 @@ whether the message fits its query. `ListingProcessor` talks only to the
 `barabot.domains.processor.jev.JevDecider`.
 
 A subscription matches when its author role is at least AUTHOR_MIN and its
-query answer is "fits" with P(fits) at least FITS_MIN. "unclear" with a
+query answer is "fits" with P(fits) at least the decider's threshold, FITS_MIN unless it sets its own. "unclear" with a
 passing role means the text was not enough; the processor asks again with
-photos.
+photos. It also shows the photos of every text match, and drops the match
+only when they say "does_not_fit", see `confirm`.
 
 A decider reports failures through the two exceptions below, so the
 processor never sees a provider's SDK errors:
@@ -64,14 +65,27 @@ class Decision:
     # saved in matches.decider. Part of the step's output, so a run recovered after
     # a deploy keeps the name of the decider that actually answered.
     decider: str = ""
+    fits_min: float = FITS_MIN  # the decider's threshold for p_fits
 
     @property
     def matched(self) -> bool:
-        return self.author_p >= AUTHOR_MIN and self.choice == FITS and self.p_fits >= FITS_MIN
+        return self.author_p >= AUTHOR_MIN and self.choice == FITS and self.p_fits >= self.fits_min
 
     @property
     def needs_photos(self) -> bool:
         return self.author_p >= AUTHOR_MIN and self.choice == UNCLEAR
+
+
+def confirm(first: Decision, second: Decision) -> Decision:
+    """The answer that stands after a photo round: `first` from the text, `second` from text and photos.
+
+    An "unclear" text takes the photo answer whatever it is. A text match is
+    dropped only by a clear "does_not_fit": photos often leave out what the
+    text already says, such as a size or one item of a long list.
+    """
+    if first.matched and second.choice != DOES_NOT_FIT:
+        return first
+    return second
 
 
 class DeciderUnavailable(Exception):

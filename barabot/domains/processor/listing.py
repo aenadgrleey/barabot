@@ -6,8 +6,9 @@ Steps of one run, each a DBOS step:
 2. save_version   compare-and-set the snapshot and bump `version`
 3. load_subscriptions   the active subscriptions of the listing's chat
 4. decide_text   one decider request over the text for every subscription
-5. decide_photos   only if some subscription answered "unclear" and the
-   listing has photos: the same questions for those subscriptions, with photos
+5. decide_photos   only if the listing has photos and some subscription
+   matched or answered "unclear": the same questions for those subscriptions,
+   with photos; `matching.confirm` picks the answer that stands
 6. save_decisions   write `matches` for this version, mark it decided, and
    keep the snapshot in `listing_versions`
 7. notify   enqueue `Notifier.notify` for this version, a child of this run;
@@ -62,6 +63,7 @@ from barabot.domains.processor.matching import (
     Decision,
     PhotosRejected,
     Subscription,
+    confirm,
     is_transient,
 )
 
@@ -178,14 +180,16 @@ class ListingProcessor(DBOSConfiguredInstance):
                 if first is None:
                     return "budget exhausted"  # stays undecided; redecided once the limit is raised
                 decisions = first
-                pending = {d.subscription_id for d in decisions if d.needs_photos}
+                pending = {d.subscription_id for d in decisions if d.needs_photos or d.matched}
                 photos = snapshot.photo_files()
                 if pending and photos:
                     retry = [s for s in subscriptions if s.id in pending]
                     second = await self.decide_photos(snapshot.text, retry, photos)
                     if second is not None:
                         by_id = {d.subscription_id: d for d in second}
-                        decisions = [by_id.get(d.subscription_id, d) for d in decisions]
+                        decisions = [
+                            confirm(d, by_id[d.subscription_id]) if d.subscription_id in by_id else d for d in decisions
+                        ]
         await self.save_decisions(key, version, decisions, revisions, snapshot)
         # In the workflow body, not a step: that makes the notify a child of this run.
         await self._notifier.enqueue(key, rev, version)

@@ -39,6 +39,7 @@ from typesafe_sdk import (
     Choice,
     Noul,
     NoulCriteria,
+    SystemOneResponse,
     TypeSafeAPIConnectionError,
     TypeSafeBadRequestError,
     TypeSafeInternalServerError,
@@ -51,6 +52,7 @@ from barabot.domains.budget import Budget
 from barabot.domains.processor.matching import (
     DOES_NOT_FIT,
     FITS,
+    FITS_MIN,
     UNCLEAR,
     DeciderUnavailable,
     Decision,
@@ -97,7 +99,12 @@ def build_questions(subscriptions: Sequence[Subscription], limit: int) -> tuple[
 
 
 def read_decisions(
-    answers, subscriptions: Sequence[Subscription], author_key: dict[int, str], round: int, decider: str = ""
+    answers,
+    subscriptions: Sequence[Subscription],
+    author_key: dict[int, str],
+    round: int,
+    decider: str = "",
+    fits_min: float = FITS_MIN,
 ) -> list[Decision]:
     decisions = []
     for sub in subscriptions:
@@ -112,6 +119,7 @@ def read_decisions(
                 round=round,
                 p_fits=p_fits,
                 decider=decider,
+                fits_min=fits_min,
             )
         )
     return decisions
@@ -126,8 +134,10 @@ class SystemOneDecider:
 
     source: ClassVar[str]  # the spend ledger's source, also the name in logs
     price_per_m_input: ClassVar[float]  # USD per million input tokens; neither provider bills output
+    image_price_per_m_input: ClassVar[float]  # the same for the input tokens of photos
     images: ClassVar[ImageSpec]
     max_questions: ClassVar[int]
+    fits_min: ClassVar[float] = FITS_MIN  # P(fits) a match needs
 
     def __init__(self, client: AsyncTypeSafeClient, budget: Budget, model: str) -> None:
         self._client = client
@@ -142,6 +152,10 @@ class SystemOneDecider:
     def _request(self, text: str, photos: Sequence[Path]) -> dict[str, Any]:
         """Keyword arguments of `system_one` besides the questions and the model."""
         raise NotImplementedError
+
+    def _image_tokens(self, answers: SystemOneResponse) -> int:
+        """How many of a photo request's input tokens came from the photos; 0 when they cost the same as text."""
+        return 0
 
     async def decide(
         self, text: str, subscriptions: Sequence[Subscription], photos: Sequence[Path] = ()
@@ -187,8 +201,11 @@ class SystemOneDecider:
             photos=len(photos),
             input_tokens=input_tokens,
             output_tokens=output_tokens,
+            image_tokens=self._image_tokens(answers) if photos else 0,
         )
-        return read_decisions(answers, subscriptions, author_key, round=round, decider=self.name)
+        return read_decisions(
+            answers, subscriptions, author_key, round=round, decider=self.name, fits_min=self.fits_min
+        )
 
     async def aclose(self) -> None:
         await self._client.aclose()

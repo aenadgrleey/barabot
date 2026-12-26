@@ -41,6 +41,7 @@ JEV_IMAGES = ImageSpec(
 class JevDecider(SystemOneDecider):
     source = JEV
     price_per_m_input = PRICE_PER_M_INPUT
+    image_price_per_m_input = PRICE_PER_M_INPUT
     images = JEV_IMAGES
     max_questions = MAX_QUESTIONS
 

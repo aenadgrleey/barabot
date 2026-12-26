@@ -25,6 +25,7 @@ def test_an_unsure_fits_is_not_a_match():
     assert not Decision(1, 0.94, "fits", 0.25, 1, p_fits=0.33).matched
     assert not Decision(1, 0.94, "fits", 0.6, 1, p_fits=0.6).matched
     assert Decision(1, 0.94, "fits", 0.9, 1, p_fits=0.7).matched
+    assert Decision(1, 0.94, "fits", 0.6, 1, p_fits=0.6, fits_min=0.5).matched  # the decider's own threshold
 
 
 def test_only_decider_unavailable_is_retried():

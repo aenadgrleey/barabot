@@ -9,8 +9,10 @@ stores and splits a charge is in `ledger.py`.
 
 Every paid request goes to a decision model, Jev or SubQ, logged under its
 ledger source. Its cost is input tokens times that source's price at the
-time of the request; neither provider bills output. `__main__` takes the prices from
-the decider classes. A new price applies to new requests only.
+time of the request; neither provider bills output. SubQ bills the input tokens
+of photos at a higher price, so a source can have an image price too.
+`__main__` takes the prices from the decider classes. A new price applies to
+new requests only.
 
 The limit counts the spend of the active decider only, the one `DECIDER`
 names. Switching to another decider continues from what that one spent
@@ -98,10 +100,19 @@ class DaySpend:
 
 
 class Budget:
-    def __init__(self, db_path: Path, *, active: str, limit_usd: float | None, prices: Mapping[str, float]) -> None:
+    def __init__(
+        self,
+        db_path: Path,
+        *,
+        active: str,
+        limit_usd: float | None,
+        prices: Mapping[str, float],
+        image_prices: Mapping[str, float] | None = None,
+    ) -> None:
         """`active`: the decider in use, whose spend `limit_usd` limits (None for no limit).
 
         `prices`: USD per million input tokens of every source.
+        `image_prices`: the same for tokens that came from photos; a source not in it bills them as text.
         """
         if active not in prices:
             raise ValueError(f"no price for the active decider {active!r}")
@@ -109,6 +120,7 @@ class Budget:
         self._active = active
         self._limit = limit_usd
         self._prices = dict(prices)
+        self._image_prices = self._prices | dict(image_prices or {})
         self._exhausted_reported = False
 
     @property
@@ -121,9 +133,13 @@ class Budget:
 
     # Decision models: price, limit, recording
 
-    def cost_nano(self, source: str, input_tokens: int) -> int:
-        """Price of a request at the source's current price, in nano-dollars."""
-        return round(input_tokens * self._prices[source] * NANO_PER_USD / 1_000_000)
+    def cost_nano(self, source: str, input_tokens: int, image_tokens: int = 0) -> int:
+        """Price of a request at the source's current prices, in nano-dollars.
+
+        `image_tokens`: how many of `input_tokens` came from photos.
+        """
+        usd_per_m = (input_tokens - image_tokens) * self._prices[source] + image_tokens * self._image_prices[source]
+        return round(usd_per_m * NANO_PER_USD / 1_000_000)
 
     def spent_usd(self) -> float:
         """What the active decider has spent, all time; the limit counts this."""
@@ -156,17 +172,21 @@ class Budget:
         photos: int,
         input_tokens: int,
         output_tokens: int,
+        image_tokens: int = 0,
     ) -> None:
-        """Log one decider request and charge it to the subscriptions it checked, in one transaction."""
-        cost = self.cost_nano(source, input_tokens)
+        """Log one decider request and charge it to the subscriptions it checked, in one transaction.
+
+        `image_tokens`: how many of `input_tokens` came from photos.
+        """
+        cost = self.cost_nano(source, input_tokens, image_tokens)
         conn = connect(self._db_path)
         try:
             with transaction(conn):
                 before = ledger.total(conn, source)
                 request_id = conn.execute(
-                    "INSERT INTO jev_usage (source, round, questions, photos, input_tokens, output_tokens) "
-                    "VALUES (?, ?, ?, ?, ?, ?) RETURNING id",
-                    (source, round, questions, photos, input_tokens, output_tokens),
+                    "INSERT INTO jev_usage (source, round, questions, photos, input_tokens, output_tokens, image_tokens) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING id",
+                    (source, round, questions, photos, input_tokens, output_tokens, image_tokens),
                 ).fetchone()["id"]
                 ledger.charge(
                     conn, source=source, request_id=request_id, nano_usd=cost, subscription_ids=subscription_ids
@@ -216,13 +236,18 @@ class Budget:
         try:
             with transaction(conn):
                 rows = conn.execute(
-                    "SELECT id, at, source, input_tokens FROM jev_usage u WHERE NOT EXISTS "
+                    "SELECT id, at, source, input_tokens, image_tokens FROM jev_usage u WHERE NOT EXISTS "
                     "(SELECT 1 FROM spend s WHERE s.source = u.source AND s.request_id = u.id)"
                 ).fetchall()
                 conn.executemany(
                     "INSERT INTO spend (at, source, request_id, nano_usd) VALUES (?, ?, ?, ?)",
                     [
-                        (row["at"], row["source"], row["id"], self.cost_nano(row["source"], row["input_tokens"]))
+                        (
+                            row["at"],
+                            row["source"],
+                            row["id"],
+                            self.cost_nano(row["source"], row["input_tokens"], row["image_tokens"]),
+                        )
                         for row in rows
                     ],
                 )

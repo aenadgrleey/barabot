@@ -51,6 +51,7 @@ def _decision(s: Subscription, fit: bool) -> Decision:
 class MockDecider:
     source = SOURCE
     price_per_m_input = 0.0
+    image_price_per_m_input = 0.0
     images = JEV_IMAGES  # unused: stage mirrors photos, and this decider never looks at them
 
     async def decide(

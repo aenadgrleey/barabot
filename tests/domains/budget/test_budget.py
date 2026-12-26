@@ -138,3 +138,9 @@ def test_requests_from_before_the_ledger_count_toward_the_limit_once(db):
         budget.check_limit()
     assert [(row.user_id, row.nano_usd) for row in budget.by_user()] == [(None, 1_000_000_000)]
     assert budget.by_user(since="2026-11-02 00:00:00")[0].nano_usd == 300_000_000
+
+
+def test_photo_tokens_are_charged_at_the_image_price(db):
+    budget = Budget(db, active=SUBQ, limit_usd=None, prices={JEV: 1.0, SUBQ: 0.5}, image_prices={SUBQ: 2.0})
+    assert budget.cost_nano(SUBQ, 1_000, 400) == 600 * 500 + 400 * 2_000
+    assert budget.cost_nano(JEV, 1_000, 400) == 1_000_000  # no image price: photos cost what text costs

@@ -3,6 +3,7 @@
 import asyncio
 from pathlib import Path
 
+import httpx2
 import pytest
 from typesafe_sdk import Image, SystemOneResponse
 
@@ -73,9 +74,8 @@ class FakeClient:
                     "confidence": 0.8,
                     "probabilities": {"fits": 0.8, "does_not_fit": 0.1, "unclear": 0.1},
                 }
-        return SystemOneResponse.model_validate(
-            {"model": "jev-1.14.0", "answers": answers, "usage": {"input_tokens": 500, "output_tokens": 0}}
-        )
+        body = {"model": "jev-1.14.0", "answers": answers, "usage": {"input_tokens": 500, "output_tokens": 0}}
+        return SystemOneResponse.from_http_response(httpx2.Response(200, json=body))
 
     async def aclose(self):
         pass

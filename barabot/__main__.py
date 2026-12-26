@@ -397,7 +397,10 @@ def _build_budget(cfg: Config) -> Budget:
     """The one Budget of the process; everything that pays or reports on spend gets this instance."""
     deciders = (jev.JevDecider, subq.SubqDecider, mock.MockDecider)
     prices = {decider.source: decider.price_per_m_input for decider in deciders}
-    return Budget(cfg.db_path, active=cfg.decider.name, limit_usd=cfg.budget_usd, prices=prices)
+    image_prices = {decider.source: decider.image_price_per_m_input for decider in deciders}
+    return Budget(
+        cfg.db_path, active=cfg.decider.name, limit_usd=cfg.budget_usd, prices=prices, image_prices=image_prices
+    )
 
 
 def _spend_command(args: argparse.Namespace) -> int:
