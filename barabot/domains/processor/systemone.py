@@ -3,27 +3,28 @@
 TypeSafe Jev and SubQ Snap serve the same API: `POST /v1/systemone` with a
 state, named `noul` and `choice` questions, and answers with probabilities.
 `typesafe_sdk` speaks it to both; the providers differ in base URL, model,
-how photos travel, and their limits. Those differences live in the
+how photos travel, their limits and their prompts. Those differences live in the
 subclasses `jev.JevDecider` and `subq.SubqDecider`.
 
 Every question is about the message alone, never about the subscriber:
 
-- one `noul` per unique author role, AUTHOR_PROMPT. Its optional "false"
+- one `noul` per unique author role, `Prompts.author`. Its optional "false"
   description is the subscription's `author_not`, the mirror role; without
   it the model confuses roles that share a topic, such as landlord and
   tenant. Identical roles of different subscriptions are asked once.
-- one `choice` per subscription, QUERY_PROMPT, with FITS / DOES_NOT_FIT /
+- one `choice` per subscription, `Prompts.query`, with FITS / DOES_NOT_FIT /
   UNCLEAR.
 
-Prompt templates are English; the subscription texts inside them stay in
+Each model has its own `Prompts`, tuned on that model and kept in its module:
+`jev.JEV_PROMPTS`, `subq.SNAP_PROMPTS`. There is no shared default, so tuning
+one model never changes another. Prompt templates are English; the subscription texts inside them stay in
 the subscriber's language. English and Russian templates scored the same.
 
 Answers map onto `Decision` directly: the author noul is `author_p`, the
 query choice is `choice`, and its probabilities give `p_fits`.
 
-The wording comes from the barabot-jev-spike bench in agent-home
-.experiments: on 25 messages x 14 subscriptions Jev made no errors, and the
-"false" description was what separated roles.
+In the barabot-jev-spike bench (agent-home .experiments) the "false"
+description was what separated roles.
 """
 
 from __future__ import annotations
@@ -31,6 +32,7 @@ from __future__ import annotations
 import hashlib
 import logging
 from collections.abc import Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, ClassVar
 
@@ -62,22 +64,27 @@ from barabot.domains.processor.matching import (
 
 log = logging.getLogger(__name__)
 
-# Prompts. "{author}" and "{query}" are the subscriber's own words.
-AUTHOR_PROMPT = "The message author {author}"
-QUERY_PROMPT = "The message fits this request: {query}"
 
-# Description of the unclear option of the query choice.
-UNCLEAR_DESCRIPTION = "not enough information to decide"
+@dataclass(frozen=True)
+class Prompts:
+    """The wording of one model's questions."""
 
-# Changes whenever a prompt above does; part of every Decision.decider.
-PROMPT_HASH = hashlib.sha256(f"{AUTHOR_PROMPT}\n{QUERY_PROMPT}\n{UNCLEAR_DESCRIPTION}".encode()).hexdigest()[:8]
+    author: str  # template with "{author}", the subscriber's own words
+    query: str  # template with "{query}", the subscriber's own words
+    unclear: str  # description of the UNCLEAR option of the query choice
+
+    @property
+    def hash(self) -> str:
+        """Changes whenever a prompt does; part of every Decision.decider."""
+        return hashlib.sha256(f"{self.author}\n{self.query}\n{self.unclear}".encode()).hexdigest()[:8]
+
 
 # 429, 5xx and network failures; both providers say to retry them with backoff.
 TRANSIENT_ERRORS = (TypeSafeRateLimitError, TypeSafeInternalServerError, TypeSafeAPIConnectionError)
 REJECTED_IMAGES = (TypeSafeBadRequestError, TypeSafeUnprocessableEntityError)
 
 
-def build_questions(subscriptions: Sequence[Subscription], limit: int) -> tuple[dict, dict[int, str]]:
+def build_questions(subscriptions: Sequence[Subscription], limit: int, prompts: Prompts) -> tuple[dict, dict[int, str]]:
     """Questions for one request, and the author question each subscription uses."""
     questions: dict = {}
     role_keys: dict[tuple[str, str | None], str] = {}
@@ -87,11 +94,11 @@ def build_questions(subscriptions: Sequence[Subscription], limit: int) -> tuple[
         if role not in role_keys:
             role_keys[role] = f"author_{len(role_keys)}"
             criteria: NoulCriteria | None = {"false": sub.author_not} if sub.author_not else None
-            questions[role_keys[role]] = Noul(instructions=AUTHOR_PROMPT.format(author=sub.author), criteria=criteria)
+            questions[role_keys[role]] = Noul(instructions=prompts.author.format(author=sub.author), criteria=criteria)
         author_key[sub.id] = role_keys[role]
         questions[f"sub_{sub.id}"] = Choice(
-            instructions=QUERY_PROMPT.format(query=sub.query),
-            criteria={FITS: None, DOES_NOT_FIT: None, UNCLEAR: UNCLEAR_DESCRIPTION},
+            instructions=prompts.query.format(query=sub.query),
+            criteria={FITS: None, DOES_NOT_FIT: None, UNCLEAR: prompts.unclear},
         )
     if len(questions) > limit:
         raise ValueError(f"{len(questions)} questions exceed the limit of {limit} per request")
@@ -137,6 +144,7 @@ class SystemOneDecider:
     image_price_per_m_input: ClassVar[float]  # the same for the input tokens of photos
     images: ClassVar[ImageSpec]
     max_questions: ClassVar[int]
+    prompts: ClassVar[Prompts]
     fits_min: ClassVar[float] = FITS_MIN  # P(fits) a match needs
 
     def __init__(self, client: AsyncTypeSafeClient, budget: Budget, model: str) -> None:
@@ -147,7 +155,7 @@ class SystemOneDecider:
     @property
     def name(self) -> str:
         """source/model#prompt, such as jev/jev-latest#1a2b3c4d."""
-        return f"{self.source}/{self._model}#{PROMPT_HASH}"
+        return f"{self.source}/{self._model}#{self.prompts.hash}"
 
     def _request(self, text: str, photos: Sequence[Path]) -> dict[str, Any]:
         """Keyword arguments of `system_one` besides the questions and the model."""
@@ -162,7 +170,7 @@ class SystemOneDecider:
     ) -> list[Decision]:
         if not subscriptions:
             return []
-        questions, author_key = build_questions(subscriptions, self.max_questions)
+        questions, author_key = build_questions(subscriptions, self.max_questions, self.prompts)
         photos = list(photos)
         if len(photos) > self.images.max_images:
             # Counted in docs/tech-debt.md: how often albums exceed the limit.

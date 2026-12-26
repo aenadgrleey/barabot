@@ -9,7 +9,7 @@ from typesafe_sdk import Image, SystemOneResponse
 
 from barabot.core.db import migrate
 from barabot.domains.budget import JEV, START, Budget, BudgetExhausted
-from barabot.domains.processor.jev import IMAGES_HEADER, JEV_IMAGES, MAX_QUESTIONS, JevDecider
+from barabot.domains.processor.jev import IMAGES_HEADER, JEV_IMAGES, JEV_PROMPTS, MAX_QUESTIONS, JevDecider
 from barabot.domains.processor.matching import (
     DeciderUnavailable,
     Decision,
@@ -17,7 +17,7 @@ from barabot.domains.processor.matching import (
     Subscription,
     is_transient,
 )
-from barabot.domains.processor.systemone import PROMPT_HASH, build_questions
+from barabot.domains.processor.systemone import build_questions
 
 RENT = Subscription(1, "сдаёт жильё", "ищет жильё, продаёт что-то или пишет о другом", "квартира с балконом")
 RENT_2 = Subscription(2, "сдаёт жильё", "ищет жильё, продаёт что-то или пишет о другом", "квартира у метро")
@@ -29,13 +29,13 @@ def dump(question) -> dict:
 
 
 def test_identical_author_roles_are_asked_once():
-    questions, author_key = build_questions([RENT, RENT_2, OUTAGE], MAX_QUESTIONS)
+    questions, author_key = build_questions([RENT, RENT_2, OUTAGE], MAX_QUESTIONS, JEV_PROMPTS)
     assert list(questions) == ["author_0", "sub_1", "sub_2", "author_1", "sub_3"]
     assert author_key == {1: "author_0", 2: "author_0", 3: "author_1"}
 
 
 def test_author_not_becomes_the_false_description_only_when_given():
-    questions, _ = build_questions([RENT, OUTAGE], MAX_QUESTIONS)
+    questions, _ = build_questions([RENT, OUTAGE], MAX_QUESTIONS, JEV_PROMPTS)
     assert dump(questions["author_0"]) == {
         "instructions": "The message author сдаёт жильё",
         "criteria": {"false": "ищет жильё, продаёт что-то или пишет о другом"},
@@ -44,7 +44,7 @@ def test_author_not_becomes_the_false_description_only_when_given():
 
 
 def test_subscription_question_is_the_query_with_three_options():
-    questions, _ = build_questions([RENT], MAX_QUESTIONS)
+    questions, _ = build_questions([RENT], MAX_QUESTIONS, JEV_PROMPTS)
     assert dump(questions["sub_1"]) == {
         "instructions": "The message fits this request: квартира с балконом",
         "criteria": {"fits": None, "does_not_fit": None, "unclear": "not enough information to decide"},
@@ -54,7 +54,7 @@ def test_subscription_question_is_the_query_with_three_options():
 def test_too_many_questions_are_refused_before_the_request():
     subs = [Subscription(i, f"роль {i}", None, "q") for i in range(MAX_QUESTIONS // 2 + 1)]
     with pytest.raises(ValueError, match="limit of 400"):
-        build_questions(subs, MAX_QUESTIONS)
+        build_questions(subs, MAX_QUESTIONS, JEV_PROMPTS)
 
 
 class FakeClient:
@@ -108,7 +108,7 @@ def test_an_exhausted_budget_stops_requests(budget):
 def test_text_round_sends_text_only_and_reads_answers(budget):
     client = FakeClient()
     decisions = asyncio.run(JevDecider(client, budget).decide("Сдаю 2+kk", [RENT, RENT_2]))
-    name = f"jev/jev-latest#{PROMPT_HASH}"
+    name = f"jev/jev-latest#{JEV_PROMPTS.hash}"
     assert decisions == [
         Decision(1, 0.97, "fits", 0.8, 1, p_fits=0.8, decider=name),
         Decision(2, 0.97, "unclear", 0.8, 1, p_fits=0.8, decider=name),
@@ -123,7 +123,7 @@ def test_photo_round_sends_images_with_the_opt_in_header(tmp_path: Path, budget)
     photo = tmp_path / "1-x.jpg"
     photo.write_bytes(b"jpeg")
     decisions = asyncio.run(JevDecider(client, budget).decide("Сдаю", [RENT_2], [photo]))
-    assert decisions == [Decision(2, 0.97, "unclear", 0.8, 2, p_fits=0.8, decider=f"jev/jev-latest#{PROMPT_HASH}")]
+    assert decisions == [Decision(2, 0.97, "unclear", 0.8, 2, p_fits=0.8, decider=f"jev/jev-latest#{JEV_PROMPTS.hash}")]
     request = client.requests[0]
     assert request["headers"] == IMAGES_HEADER
     assert [type(p) for p in request["state"]["photos"]] == [Image]
