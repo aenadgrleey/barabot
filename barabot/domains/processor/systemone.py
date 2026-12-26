@@ -39,6 +39,7 @@ from typesafe_sdk import (
     Choice,
     Noul,
     NoulCriteria,
+    SystemOneResponse,
     TypeSafeAPIConnectionError,
     TypeSafeBadRequestError,
     TypeSafeInternalServerError,
@@ -126,6 +127,7 @@ class SystemOneDecider:
 
     source: ClassVar[str]  # the spend ledger's source, also the name in logs
     price_per_m_input: ClassVar[float]  # USD per million input tokens; neither provider bills output
+    image_price_per_m_input: ClassVar[float]  # the same for the input tokens of photos
     images: ClassVar[ImageSpec]
     max_questions: ClassVar[int]
 
@@ -142,6 +144,10 @@ class SystemOneDecider:
     def _request(self, text: str, photos: Sequence[Path]) -> dict[str, Any]:
         """Keyword arguments of `system_one` besides the questions and the model."""
         raise NotImplementedError
+
+    def _image_tokens(self, answers: SystemOneResponse) -> int:
+        """How many of a photo request's input tokens came from the photos; 0 when they cost the same as text."""
+        return 0
 
     async def decide(
         self, text: str, subscriptions: Sequence[Subscription], photos: Sequence[Path] = ()
@@ -187,6 +193,7 @@ class SystemOneDecider:
             photos=len(photos),
             input_tokens=input_tokens,
             output_tokens=output_tokens,
+            image_tokens=self._image_tokens(answers) if photos else 0,
         )
         return read_decisions(answers, subscriptions, author_key, round=round, decider=self.name)
 

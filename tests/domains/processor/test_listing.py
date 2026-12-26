@@ -235,23 +235,29 @@ def test_matches_are_saved_and_the_version_marked_decided(tmp_path):
     assert decider.calls == [("Сдаю 2+kk с балконом", [1, 2], [])]
 
 
-def test_unclear_goes_to_a_photo_round_for_those_subscriptions_only(tmp_path):
+def test_unclear_and_matched_go_to_a_photo_round_and_the_rest_do_not(tmp_path):
     media = tmp_path / "media"
     media.mkdir()
     (media / "777-x.jpg").write_bytes(b"jpeg")
     decider = FakeDecider(
-        text_answers={"квартира с балконом": "fits", "квартира с огромными окнами": "unclear"},
-        photo_answers={"квартира с огромными окнами": "fits"},
+        text_answers={"квартира с балконом": "fits", "квартира с огромными окнами": "unclear", "ножницы": "fits"},
+        photo_answers={"квартира с балконом": "unclear", "квартира с огромными окнами": "fits"},
     )
 
     async def scenario(db, processor, ingest):
         await ingest.save_message(photo(10, "Сдаю 2+kk, подробности на фото", photo_id=777, file="777-x.jpg"))
         return await result(1)
 
-    subs = [("квартира с балконом", [CHAT], True), ("квартира с огромными окнами", [CHAT], True)]
+    queries = ("квартира с балконом", "квартира с огромными окнами", "ножницы", "комната")
+    subs = [(query, [CHAT], True) for query in queries]
     assert run(tmp_path, scenario, decider, subs) == "version 1: 2 match(es)"
-    assert decider.calls[1] == ("Сдаю 2+kk, подробности на фото", [2], ["777-x.jpg"])
-    assert matches(tmp_path / "barabot.sqlite") == {1: (1, "fits", 1, 1), 2: (1, "fits", 2, 1)}
+    assert decider.calls[1] == ("Сдаю 2+kk, подробности на фото", [1, 2, 3], ["777-x.jpg"])
+    assert matches(tmp_path / "barabot.sqlite") == {
+        1: (1, "fits", 1, 1),  # the photos did not settle it: the text match stands
+        2: (1, "fits", 2, 1),
+        3: (1, "does_not_fit", 2, 0),  # the photos show something else: the text match is dropped
+        4: (1, "does_not_fit", 1, 0),
+    }
 
 
 def test_unclear_without_a_downloaded_photo_stays_text_only(tmp_path):

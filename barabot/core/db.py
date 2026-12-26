@@ -285,7 +285,9 @@ CREATE TABLE IF NOT EXISTS jev_usage (
     questions     INTEGER NOT NULL,
     photos        INTEGER NOT NULL,
     input_tokens  INTEGER NOT NULL,
-    output_tokens INTEGER NOT NULL
+    output_tokens INTEGER NOT NULL,
+    -- how many of input_tokens were charged at the image price, see SubqDecider._image_tokens
+    image_tokens  INTEGER NOT NULL DEFAULT 0
 );
 
 -- One row per request to the model that drafts a subscription from /addsub.
@@ -431,7 +433,7 @@ _ADDED_COLUMNS = {
         "joined_at": "TEXT",
         "probation": "INTEGER NOT NULL DEFAULT 0",
     },
-    "jev_usage": {"source": "TEXT NOT NULL DEFAULT 'jev'"},
+    "jev_usage": {"source": "TEXT NOT NULL DEFAULT 'jev'", "image_tokens": "INTEGER NOT NULL DEFAULT 0"},
     "drafts": {
         "subscription_id": "INTEGER",
         "session": "TEXT NOT NULL DEFAULT ''",
