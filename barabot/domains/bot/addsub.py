@@ -189,6 +189,8 @@ def proposal_text(proposal: Proposal, t: Texts, title: str | None = None) -> str
     if proposal.author_not:
         lines.append(t.not_from + proposal.author_not)
     lines.append(t.about + proposal.query)
+    if proposal.terms:
+        lines.append(t.terms + ", ".join(proposal.terms))
     return "\n".join(lines)
 
 
@@ -224,7 +226,7 @@ def chats_screen(
 
 def _proposal(draft: Draft) -> Proposal | None:
     if draft.author and draft.query:
-        return Proposal(draft.author, draft.author_not, draft.query)
+        return Proposal(draft.author, draft.author_not, draft.query, draft.terms)
     return None
 
 
@@ -275,6 +277,7 @@ class AddSubFlow:
                 author=row.author,
                 author_not=row.author_not,
                 query=row.query,
+                terms=row.terms,
                 chats=tuple(str(ref) for ref in named_chats(row)),
                 subscription_id=row.id,
                 session=drafts.new_session(),
@@ -282,7 +285,7 @@ class AddSubFlow:
             await self._event(draft, "draft.started", described=False)
             message_id = await self._screen.send(
                 user_id,
-                proposal_text(Proposal(row.author, row.author_not, row.query), t, _title(draft, t))
+                proposal_text(Proposal(row.author, row.author_not, row.query, row.terms), t, _title(draft, t))
                 + "\n\n"
                 + t.confirm_hint,
                 [[Callback(t.confirm, CONFIRM), Callback(t.cancel, CANCEL)]],
@@ -436,6 +439,7 @@ class AddSubFlow:
                 author=answer.author,
                 author_not=answer.author_not,
                 query=answer.query,
+                terms=answer.terms,
                 dialog=(),
                 keyboard_msg_id=message_id,
             )
@@ -554,6 +558,7 @@ class AddSubFlow:
                 author=proposal.author,
                 author_not=proposal.author_not,
                 query=proposal.query,
+                terms=proposal.terms,
                 chats=draft.chats,
             )
         except SubscriptionNotFound:
@@ -592,10 +597,20 @@ class AddSubFlow:
             outcome, fields = "question", {"question": answer.text}
         else:
             outcome = "too_long" if answer.too_long else "proposal"
-            fields = {"author": answer.author, "author_not": answer.author_not, "query": answer.query}
+            fields = {
+                "author": answer.author,
+                "author_not": answer.author_not,
+                "query": answer.query,
+                "terms": answer.terms,
+            }
         shown = None
         if current is not None:
-            shown = {"author": current.author, "author_not": current.author_not, "query": current.query}
+            shown = {
+                "author": current.author,
+                "author_not": current.author_not,
+                "query": current.query,
+                "terms": list(current.terms),
+            }
         await asyncio.to_thread(
             drafts.record_turn,
             self._db_path,

@@ -28,13 +28,13 @@ def dump(question) -> dict:
 
 
 def test_identical_author_roles_are_asked_once():
-    questions, author_key = build_questions([RENT, RENT_2, OUTAGE], MAX_QUESTIONS)
+    questions, author_key, _ = build_questions([RENT, RENT_2, OUTAGE], MAX_QUESTIONS)
     assert list(questions) == ["author_0", "sub_1", "sub_2", "author_1", "sub_3"]
     assert author_key == {1: "author_0", 2: "author_0", 3: "author_1"}
 
 
 def test_author_not_becomes_the_false_description_only_when_given():
-    questions, _ = build_questions([RENT, OUTAGE], MAX_QUESTIONS)
+    questions, _, _ = build_questions([RENT, OUTAGE], MAX_QUESTIONS)
     assert dump(questions["author_0"]) == {
         "instructions": "The message author сдаёт жильё",
         "criteria": {"false": "ищет жильё, продаёт что-то или пишет о другом"},
@@ -43,11 +43,35 @@ def test_author_not_becomes_the_false_description_only_when_given():
 
 
 def test_subscription_question_is_the_query_with_three_options():
-    questions, _ = build_questions([RENT], MAX_QUESTIONS)
+    questions, _, _ = build_questions([RENT], MAX_QUESTIONS)
     assert dump(questions["sub_1"]) == {
         "instructions": "The message fits this request: квартира с балконом",
         "criteria": {"fits": None, "does_not_fit": None, "unclear": "not enough information to decide"},
     }
+
+
+GONIOMETER = Subscription(
+    4, "продаёт угломер", "ищет или покупает угломер", "угломер", terms=("угломер", "Axicube", "аксикуб")
+)
+GONIOMETER_2 = Subscription(5, "продаёт угломер", "ищет или покупает угломер", "цифровой угломер", terms=("Axicube",))
+
+
+def test_terms_are_asked_only_when_the_message_names_them():
+    asked = build_questions([GONIOMETER], MAX_QUESTIONS, "Продам К03, Axicube Shift в комплекте")
+    assert list(asked.questions) == ["author_0", "sub_4", "term_0"]
+    assert dump(asked.questions["term_0"]) == {
+        "instructions": "The message is about Axicube, and its author is on the same side of the deal as this role: "
+        "продаёт угломер",
+        "criteria": {"false": "ищет или покупает угломер"},
+    }
+    assert asked.term_keys == {4: ["term_0"]}
+    assert build_questions([GONIOMETER], MAX_QUESTIONS, "Продам К03 с камнями").term_keys == {}
+
+
+def test_a_term_shared_by_one_role_is_asked_once():
+    asked = build_questions([GONIOMETER, GONIOMETER_2], MAX_QUESTIONS, "Продам аксикуб и Axicube")
+    assert [k for k in asked.questions if k.startswith("term_")] == ["term_0", "term_1"]
+    assert asked.term_keys == {4: ["term_0", "term_1"], 5: ["term_0"]}
 
 
 def test_too_many_questions_are_refused_before_the_request():

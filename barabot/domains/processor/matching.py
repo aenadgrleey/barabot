@@ -12,6 +12,13 @@ query answer is "fits" with P(fits) at least FITS_MIN. "unclear" with a
 passing role means the text was not enough; the processor asks again with
 photos.
 
+A subscription may also name terms: words the subscriber cares about that
+the model may not know, such as a brand ("Axicube"). When a message names a
+term, the decider asks whether the author does what the subscription's role
+says with that term, and a yes of at least AUTHOR_MIN is a match whatever
+the query answer. The model can judge "sells Axicube" without knowing what
+Axicube is; it cannot judge "sells a goniometer" from it.
+
 A decider reports failures through the two exceptions below, so the
 processor never sees a provider's SDK errors:
 
@@ -50,6 +57,7 @@ class Subscription:
     author_not: str | None
     query: str
     revision: int = 1  # of the text above; saved with each decision
+    terms: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -64,14 +72,17 @@ class Decision:
     # saved in matches.decider. Part of the step's output, so a run recovered after
     # a deploy keeps the name of the decider that actually answered.
     decider: str = ""
+    # The highest answer to the term questions; 0 when the message names none of the terms.
+    term_p: float = 0.0
 
     @property
     def matched(self) -> bool:
-        return self.author_p >= AUTHOR_MIN and self.choice == FITS and self.p_fits >= FITS_MIN
+        by_query = self.author_p >= AUTHOR_MIN and self.choice == FITS and self.p_fits >= FITS_MIN
+        return by_query or self.term_p >= AUTHOR_MIN
 
     @property
     def needs_photos(self) -> bool:
-        return self.author_p >= AUTHOR_MIN and self.choice == UNCLEAR
+        return self.author_p >= AUTHOR_MIN and self.choice == UNCLEAR and not self.matched
 
 
 class DeciderUnavailable(Exception):
@@ -95,6 +106,26 @@ class Decider(Protocol):
         ...
 
     async def aclose(self) -> None: ...
+
+
+_ENDINGS = "аеёиоуыэюяйь"  # Russian endings that inflect away: "линза" is "линзой" in a message
+
+
+def _norm(text: str) -> str:
+    return text.lower().replace("ё", "е")
+
+
+def named_terms(text: str, terms: Sequence[str]) -> list[str]:
+    """The terms a message names, ignoring case and a Russian inflected ending."""
+    found = _norm(text)
+    named = []
+    for term in terms:
+        stem = _norm(term).strip()
+        if len(stem) > 4 and stem[-1] in _ENDINGS:
+            stem = stem[:-1]
+        if stem and stem in found:
+            named.append(term)
+    return named
 
 
 def is_transient(exc: BaseException) -> bool:

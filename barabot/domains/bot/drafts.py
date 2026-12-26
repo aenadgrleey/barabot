@@ -3,7 +3,7 @@
 A draft goes through three stages:
 
     describe   the user describes what they want; nothing proposed yet
-    proposed   the model proposed author, author_not and query; the user
+    proposed   the model proposed author, author_not, query and terms; the user
                confirms them or sends a change
     chats      the texts are confirmed; the user picks the chats
 
@@ -67,6 +67,7 @@ class Draft:
     subscription_id: int | None = None  # the subscription being changed; None adds a new one
     session: str = ""  # see new_session; '' for drafts started before sessions existed
     listed: tuple[str, ...] = ()  # chats shown as buttons in this draft, picked or unchecked, in order; see shown
+    terms: tuple[str, ...] = ()
 
     @property
     def shown(self) -> tuple[str, ...]:
@@ -116,6 +117,7 @@ def get(db_path: Path, user_id: int) -> Draft | None:
         keyboard_msg_id=row["keyboard_msg_id"],
         subscription_id=row["subscription_id"],
         session=row["session"],
+        terms=tuple(json.loads(row["terms"])),
     )
 
 
@@ -128,7 +130,8 @@ def save(db_path: Path, draft: Draft) -> None:
             conn.execute(
                 "INSERT OR REPLACE INTO drafts "
                 "(user_id, stage, author, author_not, query, dialog, chats, listed, keyboard_msg_id, "
-                "subscription_id, session, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))",
+                "subscription_id, session, terms, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))",
                 (
                     draft.user_id,
                     draft.stage,
@@ -141,6 +144,7 @@ def save(db_path: Path, draft: Draft) -> None:
                     draft.keyboard_msg_id,
                     draft.subscription_id,
                     draft.session,
+                    json.dumps(list(draft.terms), ensure_ascii=False),
                 ),
             )
     finally:
@@ -154,12 +158,13 @@ def record_turn(
     drafter: str,
     outcome: Literal["proposal", "question", "too_long", "failed"],
     *,
-    current: dict[str, str | None] | None = None,
+    current: dict[str, object] | None = None,
     author: str | None = None,
     author_not: str | None = None,
     query: str | None = None,
     question: str | None = None,
     error: str | None = None,
+    terms: Sequence[str] | None = None,
 ) -> None:
     """Keep one request to the drafter: what it got from `draft` and `message`, and what came back."""
     dialog = [{"role": turn.role, "text": turn.text} for turn in draft.dialog]
@@ -168,7 +173,7 @@ def record_turn(
         with transaction(conn):
             conn.execute(
                 "INSERT INTO draft_turns (user_id, session, message, current, dialog, drafter, outcome, "
-                "author, author_not, query, question, error) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "author, author_not, query, question, error, terms) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     draft.user_id,
                     draft.session,
@@ -182,6 +187,7 @@ def record_turn(
                     query,
                     question,
                     error,
+                    None if terms is None else json.dumps(list(terms), ensure_ascii=False),
                 ),
             )
     finally:

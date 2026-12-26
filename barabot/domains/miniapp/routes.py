@@ -71,6 +71,7 @@ def _view(row: SubscriptionRow) -> dict[str, Any]:
         "author": row.author,
         "author_not": row.author_not,
         "query": row.query,
+        "terms": list(row.terms),
         "chats": [
             {
                 "chat": str(chat.ref),

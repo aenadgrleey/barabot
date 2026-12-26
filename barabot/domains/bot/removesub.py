@@ -37,7 +37,7 @@ MAX_LABEL = 48  # characters of a query on a list button
 def matches(row: SubscriptionRow, words: Sequence[str]) -> bool:
     """Whether every word is somewhere in the texts or the chats, ignoring case."""
     chats = [str(chat.ref) for chat in row.chats] + [chat.title or "" for chat in row.chats]
-    haystack = " ".join([row.author, row.author_not or "", row.query, *chats]).casefold()
+    haystack = " ".join([row.author, row.author_not or "", row.query, *row.terms, *chats]).casefold()
     return all(word.casefold() in haystack for word in words)
 
 
@@ -53,7 +53,10 @@ def full_text(row: SubscriptionRow, t: Texts) -> str:
     lines = [t.posts_from + row.author]
     if row.author_not:
         lines.append(t.not_from + row.author_not)
-    lines += [t.about + row.query, t.chats_label + chats]
+    lines.append(t.about + row.query)
+    if row.terms:
+        lines.append(t.terms + ", ".join(row.terms))
+    lines.append(t.chats_label + chats)
     return "\n".join(lines)
 
 

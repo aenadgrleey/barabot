@@ -15,7 +15,8 @@ error here.
 
 `save_subscription` both creates and changes, so every interface saves the
 same way. Changes use `UNSET` for "keep this field". `None` is a value only
-for `author_not`, where it removes the mirror role.
+for `author_not`, where it removes the mirror role; an empty `terms` list
+removes the terms.
 
 Each adapter makes its own instance with its `surface`, and every change
 that goes through records a `subscription.*` event for it, see
@@ -90,13 +91,14 @@ class BarabotApi:
         author_not: str | None | Unset = UNSET,
         query: str | Unset = UNSET,
         chats: Sequence[str] | Unset = UNSET,
+        terms: Sequence[str] | Unset = UNSET,
     ) -> SubscriptionRow:
         """Create a subscription, or change the one with `subscription_id`.
 
         A new subscription needs author, query and chats: @usernames, t.me
         links or marked chat IDs. For an existing one UNSET keeps a field and
-        `chats` replaces the whole list. A changed author, author_not or query
-        bumps `revision`; chats alone do not.
+        `chats` and `terms` replace the whole list. A changed author,
+        author_not, query or terms bumps `revision`; chats alone do not.
         """
         with _invalid_request():
             row = await asyncio.to_thread(
@@ -108,6 +110,7 @@ class BarabotApi:
                 author_not=author_not,
                 query=query,
                 chats=chats,
+                terms=terms,
             )
         if row is None:
             assert subscription_id is not None, "only a change can miss its subscription"

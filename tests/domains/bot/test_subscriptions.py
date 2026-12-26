@@ -285,3 +285,49 @@ def test_a_chat_from_a_folder_this_subscription_does_not_name_is_named(db):
     row = subscriptions.get(db, sub, user_id=2)
     assert row is not None
     assert [str(ref) for ref in subscriptions.named_chats(row)] == ["@shared_chat"]
+
+
+def test_terms_are_cleaned_stored_and_change_the_revision(db):
+    sub = subscriptions.save(
+        db,
+        user_id=5,
+        author="продаёт угломер",
+        query="угломер",
+        chats=[-100],
+        terms=[" SKATA ", "skata", "", "аксикуб"],
+    )
+    assert sub is not None and sub.terms == ("SKATA", "аксикуб") and sub.revision == 1
+    same = subscriptions.save(db, user_id=5, subscription_id=sub.id, chats=[-200])
+    assert same is not None and same.terms == ("SKATA", "аксикуб") and same.revision == 1
+    changed = subscriptions.save(db, user_id=5, subscription_id=sub.id, terms=["Neoteck"])
+    assert changed is not None and changed.terms == ("Neoteck",) and changed.revision == 2
+    cleared = subscriptions.save(db, user_id=5, subscription_id=sub.id, terms=[])
+    assert cleared is not None and cleared.terms == () and cleared.revision == 3
+    conn = connect(db)
+    try:
+        kept = [r[0] for r in conn.execute("SELECT terms FROM subscription_revisions ORDER BY revision")]
+    finally:
+        conn.close()
+    assert kept == ['["SKATA", "аксикуб"]', '["Neoteck"]', "[]"]
+
+
+@pytest.mark.parametrize(
+    "terms", [[f"t{i}" for i in range(subscriptions.MAX_TERMS + 1)], ["x" * (subscriptions.MAX_TERM + 1)]]
+)
+def test_too_many_or_too_long_terms_are_refused(db, terms):
+    with pytest.raises(ValueError, match="term"):
+        subscriptions.save(db, user_id=5, author="a", query="q", chats=[-100], terms=terms)
+
+
+def test_cli_sets_and_lists_terms(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr("barabot.core.config.DATA_DIR", tmp_path)
+    args = ["subscription", "add", "--user", "5", "--chat", "-100", "--author", "продаёт угломер", "--query", "угломер"]
+    assert main([*args, "--term", "SKATA"]) == 0
+    assert main(["subscription", "terms", "1", "угломер", "аксикуб"]) == 0
+    assert main(["subscription", "list"]) == 0
+    out = capsys.readouterr().out
+    assert "subscription 1 revision 2, terms: угломер, аксикуб" in out
+    assert "terms: угломер, аксикуб" in out.split("query: угломер")[1]
+    assert main(["subscription", "terms", "1"]) == 0
+    assert "terms: none" in capsys.readouterr().out
+    assert main(["subscription", "terms", "9", "x"]) == 1

@@ -41,12 +41,15 @@ class Case:
     forbid: tuple[str, ...] = ()  # substrings no field or question may contain, any case
     require: tuple[str, ...] = ()  # substrings the proposal's fields must contain, any case
     question_lang: str | None = None  # language of the question when the message has none
+    # Terms the proposal must have, any case, each found inside one of its terms; () means it must have none,
+    # since a term matches posts without the query; None skips the check.
+    terms: tuple[str, ...] | None = ()
     note: str = ""
     tags: tuple[str, ...] = field(default=())
 
 
-def P(author: str, author_not: str | None, query: str) -> Proposal:
-    return Proposal(author, author_not, query)
+def P(author: str, author_not: str | None, query: str, terms: tuple[str, ...] = ()) -> Proposal:
+    return Proposal(author, author_not, query, terms)
 
 
 RENT_2ROOM = P(
@@ -797,5 +800,47 @@ CASES: tuple[Case, ...] = (
         skip=("g_bike_buy",),
         forbid=("150",),
         tags=("holdout",),
+    ),
+    # ------------------------------------------------------------ terms
+    Case(
+        "terms_brands",
+        "terms",
+        "ищу точилку для ножей, подойдут Hapstone, Ruixin или TSPROF",
+        gold=P(
+            "продаёт точилку для ножей",
+            "ищет или покупает точилку",
+            "точилка для ножей",
+            ("Hapstone", "Ruixin", "TSPROF"),
+        ),
+        match=("t_hapstone_sell", "t_ruixin_sell"),
+        skip=("t_hapstone_buy", "t_knives_sell"),
+        terms=("Hapstone", "Ruixin", "TSPROF"),
+    ),
+    Case(
+        "terms_slang",
+        "terms",
+        "куплю плойку или xbox",
+        gold=P("продаёт игровую приставку", "ищет или покупает приставку", "PlayStation или Xbox", ("плойк", "xbox")),
+        match=("g_ps5_sell",),
+        skip=("g_console_buy",),
+        terms=("плойк", "xbox"),
+        note="slang for PlayStation; terms keep the user's word",
+    ),
+    Case(
+        "terms_none_with_price",
+        "terms",
+        "куплю Hapstone R2 до 10000 рублей",
+        gold=P("продаёт точилку Hapstone", "ищет или покупает точилку", "точилка Hapstone R2, до 10000 рублей"),
+        match=(),
+        skip=("t_hapstone_sell", "t_hapstone_buy"),
+        note="a price limit: a post naming Hapstone may ask more, so no terms",
+    ),
+    Case(
+        "terms_none_seller",
+        "terms",
+        "продаю точилки Hapstone и Ruixin, ищу покупателей",
+        gold=P("ищет или покупает точилку", "продаёт точилку", "точилка для ножей"),
+        match=("t_hapstone_buy",),
+        skip=("t_hapstone_sell", "t_ruixin_sell"),
     ),
 )

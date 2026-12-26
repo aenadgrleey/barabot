@@ -471,7 +471,12 @@ def test_every_drafter_turn_is_kept_and_linked_to_the_saved_subscription(db):
     ]
     assert (answered["author"], answered["author_not"], answered["query"]) == (FLAT.author, FLAT.author_not, FLAT.query)
     assert answered["current"] is None
-    assert json.loads(refined["current"]) == {"author": FLAT.author, "author_not": FLAT.author_not, "query": FLAT.query}
+    assert json.loads(refined["current"]) == {
+        "author": FLAT.author,
+        "author_not": FLAT.author_not,
+        "query": FLAT.query,
+        "terms": [],
+    }
 
 
 def test_turns_of_an_abandoned_draft_stay_unlinked_and_apart_from_the_next(db):
@@ -1150,3 +1155,55 @@ def test_save_on_the_reply_keyboard_saves_and_a_leftover_one_only_goes(db):
     before = len(screen.sent)
     assert run(flow.on_text(USER, RU.save))  # no draft: swallowed, no hint
     assert len(screen.sent) == before
+
+
+GONIOMETER = Proposal(
+    "продаёт угломер", "ищет или покупает угломер", "угломер для заточного станка", ("угломер", "SKATA", "аксикуб")
+)
+
+
+def test_terms_are_parsed_cleaned_and_capped():
+    content = json.dumps(
+        {
+            "kind": "proposal",
+            "author": "продаёт угломер",
+            "author_not": None,
+            "query": "угломер",
+            "terms": [" SKATA ", "skata", "", 7, "x" * 41, *[f"t{i}" for i in range(12)]],
+            "question": "",
+        }
+    )
+    assert parse_answer(content).terms == ("SKATA", *[f"t{i}" for i in range(9)])  # pyright: ignore[reportAttributeAccessIssue]
+    no_terms = '{"kind": "proposal", "author": "a", "author_not": null, "query": "q", "terms": "SKATA"}'
+    assert parse_answer(no_terms) == Proposal("a", None, "q")
+
+
+def test_the_current_draft_shows_the_model_its_terms():
+    first, *_ = turns(GONIOMETER, (), "дешевле")
+    assert json.loads(first.text.removeprefix("Current draft: "))["terms"] == ["угломер", "SKATA", "аксикуб"]
+
+
+def test_terms_are_proposed_kept_through_refinement_and_saved(db):
+    flow, screen, _ = make_flow(db, GONIOMETER, GONIOMETER)
+    run(flow.start(USER))
+    run(flow.on_text(USER, "угломер, SKATA или аксикуб"))
+    assert "Also when they name: угломер, SKATA, аксикуб" in screen.last()[0]
+    run(flow.on_text(USER, "для К03"))
+    assert tap(flow, screen, CONFIRM) is None
+    run(flow.on_text(USER, "@knives"))
+    save(flow)
+    [row] = subscriptions.list_all(db, user_id=USER)
+    assert row.terms == GONIOMETER.terms
+    turns_logged = turns_of(db)
+    assert [json.loads(t["terms"]) for t in turns_logged] == [list(GONIOMETER.terms)] * 2
+    assert json.loads(turns_logged[1]["current"])["terms"] == list(GONIOMETER.terms)
+
+
+def test_editsub_shows_and_keeps_the_terms(db):
+    sub = subscriptions.save(
+        db, user_id=USER, author="продаёт угломер", query="угломер", chats=["@knives"], terms=["SKATA"]
+    )
+    flow, screen, _ = make_flow(db)
+    run(flow.start_edit(USER, sub.id))
+    assert "Also when they name: SKATA" in screen.last()[0]
+    assert drafts.get(db, USER).terms == ("SKATA",)  # pyright: ignore[reportOptionalMemberAccess]
