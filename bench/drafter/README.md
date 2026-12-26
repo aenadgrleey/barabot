@@ -25,7 +25,11 @@ uv run python -m bench.drafter.cost                       # cost per draft with 
 uv run python -m bench.drafter.run --prompt new.txt       # try a prompt without editing the code
 uv run python -m bench.drafter.run --model openai/gpt-6-luna --only housing,refine   # drops parameters the model does not take
 uv run python -m bench.drafter.run --rescore bench/drafter/runs/<run>.json   # re-check saved answers, no requests
+uv run python -m bench.drafter.run --judge subq --judge-model subq-snap-1.3   # score posts with SubQ Snap instead of Jev
+uv run python -m bench.drafter.run --model subq-savant-1.5 --judge subq      # draft with SubQ Savant on SubQ's own API
 ```
+
+`--judge subq` and `subq-savant-*` models read `SUBQ_API_KEY` (`--subq-env`, default `config/processor.env`).
 
 Each run saves its answers, Jev's probabilities and a report to `runs/` (not in git). Its spend line runs high: parallel requests miss the provider's prompt cache. `cost.py` measures what production pays.
 
@@ -56,6 +60,17 @@ Other models, with the short prompt and with the current one:
 | qwen/qwen3.5-flash-02-23 | every answer broke the schema | | |
 
 The short prompt saves a few tenths of a cent per thousand drafts and loses cases on every model; its one question example was copied into unrelated questions. No other model beat mimo at its price. Costs for gemini and haiku are from the bench's spend line, which runs high.
+
+## Results, 2026-12-26: SubQ
+
+All 84 cases, main and holdout, three attempts each, current prompt, SubQ Snap 1.3 as the judge:
+
+| drafter | cases not in the prompt | posts right | seconds per draft, median | bench spend per 1000 drafts |
+|---|---|---|---|---|
+| xiaomi/mimo-v2.6-flash, reasoning minimal | 64/66 | 99.3% | 1.2 | $0.072 |
+| subq-savant-1.5, reasoning low | 63/66 | 99.1% | 1.9 | $0.212, list prices |
+
+Snap judges as well as Jev did: the gold subscriptions miss 5 posts with either. Savant drafts as well as mimo but slower and at about three times the price, so the drafter stays on mimo.
 
 What the old prompt got wrong, and the rule that fixed it:
 

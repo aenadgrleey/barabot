@@ -29,7 +29,7 @@ from barabot.domains.budget import SUBQ, Budget
 from barabot.domains.processor.systemone import SystemOneDecider
 
 BASE_URL = "https://api.subq.ai"  # the SDK appends /v1/systemone
-MODEL = "subq-snap-1.2"  # pinned; the alias subq-snap-latest moves
+MODEL = "subq-snap-1.3"  # pinned; the alias subq-snap-latest moves. SubQ deprecated 1.2, shutdown date 2026-12-07
 MAX_QUESTIONS = 128
 PRICE_PER_M_INPUT = 0.04  # USD, docs.subq.ai models page; output is free
 

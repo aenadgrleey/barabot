@@ -110,6 +110,35 @@ class FittedModel(OpenRouterModel):
         return body
 
 
+class SavantModel(OpenRouterModel):
+    """SubQ Savant on SubQ's own chat completions API (docs.subq.ai/endpoints/chat-completions-api).
+
+    The request is OpenAI-shaped. Savant always reasons, effort low, high or max, and fixes
+    temperature at 1, so the body has neither OpenRouter's `reasoning` object nor `temperature`.
+    The response carries no cost: it is priced from the list, $0.05 per million input tokens
+    and $0.25 per million output tokens, reasoning included.
+    """
+
+    url = "https://api.subq.ai/v1/chat/completions"
+    PRICE_INPUT = 0.05 / 1_000_000
+    PRICE_OUTPUT = 0.25 / 1_000_000
+
+    def __init__(
+        self, api_key: str, model: str, client: httpx2.AsyncClient | None = None, *, reasoning: str | None = None
+    ) -> None:
+        super().__init__(api_key, model, client, reasoning=reasoning or "low", max_tokens=8000)
+
+    def body(self, system: str, turns: Sequence[Turn], schema: Schema) -> dict[str, Any]:
+        body = super().body(system, turns, schema)
+        del body["provider"], body["temperature"]
+        body["reasoning_effort"] = body.pop("reasoning")["effort"]
+        return body
+
+    def cost_nano(self, usage: dict[str, Any]) -> int:
+        usd = usage.get("prompt_tokens", 0) * self.PRICE_INPUT + usage.get("completion_tokens", 0) * self.PRICE_OUTPUT
+        return round(usd * 1_000_000_000)
+
+
 # ---------------------------------------------------------------- checks
 
 _CYRILLIC = re.compile(r"[а-яёА-ЯЁіїєґІЇЄҐ]")
@@ -468,8 +497,10 @@ async def main(args: argparse.Namespace) -> None:
         return
     if args.prompt:
         drafter_module.PROMPT = Path(args.prompt).read_text().strip()
-    prompt_name = (Path(args.prompt).stem if args.prompt else "current") + (
-        f"_reasoning-{args.reasoning}" if args.reasoning else ""
+    prompt_name = (
+        (Path(args.prompt).stem if args.prompt else "current")
+        + (f"_reasoning-{args.reasoning}" if args.reasoning else "")
+        + (f"_judge-{args.judge_model or args.judge}" if args.judge != "jev" else "")
     )
     cases = [
         c
@@ -478,13 +509,20 @@ async def main(args: argparse.Namespace) -> None:
         and (not args.only or any(o in (c.id, c.category) for o in args.only.split(",")))
     ]
     tally = Tally()
-    api_key = key("OPENROUTER_API_KEY", args.openrouter_env)
-    client = httpx2.AsyncClient(timeout=180) if args.reasoning else None  # high efforts outlast the bot's timeout
-    model = (
-        OpenRouterModel(api_key, args.model, client, reasoning=args.reasoning)
-        if args.model == DEFAULT_MODEL
-        else FittedModel(api_key, args.model, client, reasoning=args.reasoning)
-    )
+    savant = args.model.startswith("subq-savant")
+    # High efforts, and Savant at any effort, outlast the bot's timeout.
+    client = httpx2.AsyncClient(timeout=180) if args.reasoning or savant else None
+    model: OpenRouterModel
+    if savant:
+        model = SavantModel(key("SUBQ_API_KEY", args.subq_env), args.model, client, reasoning=args.reasoning)
+    elif args.model == DEFAULT_MODEL:
+        model = OpenRouterModel(
+            key("OPENROUTER_API_KEY", args.openrouter_env), args.model, client, reasoning=args.reasoning
+        )
+    else:
+        model = FittedModel(
+            key("OPENROUTER_API_KEY", args.openrouter_env), args.model, client, reasoning=args.reasoning
+        )
     drafter = ModelDrafter(model, tally)  # pyright: ignore[reportArgumentType]  # Tally stands in for Budget
     gate = asyncio.Semaphore(CONCURRENCY)
     try:
@@ -494,9 +532,15 @@ async def main(args: argparse.Namespace) -> None:
     if not args.no_jev:
         from typesafe_sdk import AsyncTypeSafeClient
 
+        from barabot.domains.processor import subq
         from barabot.domains.processor.jev import JevDecider
 
-        decider = JevDecider(AsyncTypeSafeClient(api_key=key("TYPESAFE_API_KEY", args.typesafe_env)), tally)  # pyright: ignore[reportArgumentType]
+        decider: Any
+        if args.judge == "subq":
+            client = subq.make_client(key("SUBQ_API_KEY", args.subq_env))
+            decider = subq.SubqDecider(client, tally, args.judge_model or subq.MODEL)  # pyright: ignore[reportArgumentType]
+        else:
+            decider = JevDecider(AsyncTypeSafeClient(api_key=key("TYPESAFE_API_KEY", args.typesafe_env)), tally)  # pyright: ignore[reportArgumentType]
         try:
             await asyncio.gather(*(judge_posts(decider, c, r, gate) for c, r in zip(cases, results, strict=True)))
         finally:
@@ -518,7 +562,7 @@ async def main(args: argparse.Namespace) -> None:
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--model", default=DEFAULT_MODEL, help="OpenRouter model")
+    parser.add_argument("--model", default=DEFAULT_MODEL, help="OpenRouter model, or subq-savant-* on SubQ's API")
     parser.add_argument("--prompt", help="file with a system prompt to use instead of drafter.PROMPT")
     parser.add_argument("--repeat", type=int, default=3, help="attempts per case")
     parser.add_argument("--only", help="comma-separated case ids or categories")
@@ -529,4 +573,7 @@ if __name__ == "__main__":
     parser.add_argument("--no-jev", action="store_true", help="skip the classifier check")
     parser.add_argument("--openrouter-env", default="config/drafter.env")
     parser.add_argument("--typesafe-env", default="config/processor.env")
+    parser.add_argument("--judge", choices=("jev", "subq"), default="jev", help="the classifier that scores the posts")
+    parser.add_argument("--judge-model", help="the judge's model instead of its pinned one, such as subq-snap-1.3")
+    parser.add_argument("--subq-env", default="config/processor.env", help="dotenv file with SUBQ_API_KEY")
     asyncio.run(main(parser.parse_args()))
