@@ -52,6 +52,8 @@ def cost_nano(model: str, usage: dict[str, Any]) -> int:
 
 
 class OpenRouterModel:
+    url = URL  # a subclass on another OpenAI-compatible API changes it
+
     def __init__(
         self,
         api_key: str,
@@ -92,7 +94,7 @@ class OpenRouterModel:
     async def complete(self, system: str, turns: Sequence[Turn], schema: Schema) -> Completion:
         body = self.body(system, turns, schema)
         try:
-            response = await self._client.post(URL, json=body, headers=self._headers)
+            response = await self._client.post(self.url, json=body, headers=self._headers)
             response.raise_for_status()
             data = response.json()
         except (httpx2.HTTPError, ValueError) as exc:
@@ -108,5 +110,8 @@ class OpenRouterModel:
             model=data.get("model") or self._model,
             input_tokens=usage.get("prompt_tokens", 0),
             output_tokens=usage.get("completion_tokens", 0),
-            nano_usd=cost_nano(self._model, usage),
+            nano_usd=self.cost_nano(usage),
         )
+
+    def cost_nano(self, usage: dict[str, Any]) -> int:
+        return cost_nano(self._model, usage)
