@@ -234,6 +234,7 @@ def _build_services(
     ]
     services.append(NewUsersReporter(cfg.db_path))
     services.append(PhotoCleaner(cfg.media_dir, backfill_hours=cfg.backfill_hours))
+    services.append(durable.WorkflowPruner())
     if cfg.stats_interval_minutes:
         services.append(StatsReporter(cfg.db_path, budget, interval_seconds=cfg.stats_interval_minutes * 60))
     return services
