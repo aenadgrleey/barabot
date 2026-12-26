@@ -12,11 +12,18 @@ from typesafe_sdk import TypeSafeAPIConnectionError
 from barabot.core.db import migrate
 from barabot.domains.budget import JEV, START, SUBQ, Budget
 from barabot.domains.processor.matching import DeciderUnavailable, Decision
-from barabot.domains.processor.subq import BASE_URL, MODEL, SNAP_FITS_MIN, SUBQ_IMAGES, SubqDecider, make_client
-from barabot.domains.processor.systemone import PROMPT_HASH
+from barabot.domains.processor.subq import (
+    BASE_URL,
+    MODEL,
+    SNAP_FITS_MIN,
+    SNAP_PROMPTS,
+    SUBQ_IMAGES,
+    SubqDecider,
+    make_client,
+)
 from tests.domains.processor.test_jev import RENT, RENT_2, FakeClient
 
-NAME = f"subq/{MODEL}#{PROMPT_HASH}"
+NAME = f"subq/{MODEL}#{SNAP_PROMPTS.hash}"
 
 
 @pytest.fixture
@@ -32,6 +39,8 @@ def test_text_round_sends_text_only_and_is_charged_at_the_subq_price(budget):
     assert decisions[0] == Decision(1, 0.97, "fits", 0.8, 1, p_fits=0.8, decider=NAME, fits_min=SNAP_FITS_MIN)
     for request in client.requests:
         assert (request["state"], request["model"], request["body"]) == ({"text": "Сдаю 2+kk"}, MODEL, None)
+    question = next(r["questions"]["sub_1"] for r in client.requests if "sub_1" in r["questions"])
+    assert question.instructions == SNAP_PROMPTS.query.format(query=RENT.query)
     # Snap's answers depend on their neighbours, so every subscription is asked alone
     assert sorted(list(r["questions"]) for r in client.requests) == [["author_0", "sub_1"], ["author_0", "sub_2"]]
     # FakeClient reports 500 input tokens per request: $0.00025 at $0.5 per million, each paid by its subscription

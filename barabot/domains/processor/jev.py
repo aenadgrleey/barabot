@@ -14,13 +14,21 @@ from typesafe_sdk import AsyncTypeSafeClient, Image
 
 from barabot.core.images import ImageSpec
 from barabot.domains.budget import JEV, Budget
-from barabot.domains.processor.systemone import SystemOneDecider
+from barabot.domains.processor.systemone import Prompts, SystemOneDecider
 
 MODEL = "jev-latest"
 IMAGES_HEADER = {"TypeSafe-Danger-Zone-Images": "true"}
 MAX_QUESTIONS = 400  # Jev limit per request
 # From public reports, not TypeSafe's docs; compare with the console now and then.
 PRICE_PER_M_INPUT = 0.042
+
+# On 25 hand-written messages x 14 subscriptions (barabot-jev-spike in agent-home
+# .experiments) Jev made no errors with this wording. Not run on bench/matcher yet.
+JEV_PROMPTS = Prompts(
+    author="The message author {author}",
+    query="The message fits this request: {query}",
+    unclear="not enough information to decide",
+)
 
 # Jev's hard image limits (docs.typesafe.ai/images), and what we choose to send.
 # 800 px is the size Telegram keeps as "x"; it measured ~1300 input tokens and
@@ -44,6 +52,7 @@ class JevDecider(SystemOneDecider):
     image_price_per_m_input = PRICE_PER_M_INPUT
     images = JEV_IMAGES
     max_questions = MAX_QUESTIONS
+    prompts = JEV_PROMPTS
 
     def __init__(self, client: AsyncTypeSafeClient, budget: Budget, model: str = MODEL) -> None:
         super().__init__(client, budget, model)

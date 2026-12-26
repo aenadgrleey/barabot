@@ -40,16 +40,24 @@ from typesafe_sdk import AsyncTypeSafeClient, SystemOneResponse
 from barabot.core.images import ImageSpec
 from barabot.domains.budget import SUBQ, Budget
 from barabot.domains.processor.matching import Decision, Subscription
-from barabot.domains.processor.systemone import SystemOneDecider
+from barabot.domains.processor.systemone import Prompts, SystemOneDecider
 
 log = logging.getLogger(__name__)
 
 BASE_URL = "https://api.subq.ai"  # the SDK appends /v1/systemone
 MODEL = "subq-snap-1.3"  # pinned; the alias subq-snap-latest moves. SubQ deprecated 1.2, shutdown date 2026-12-07
 MAX_QUESTIONS = 128
-# Lower than Jev's FITS_MIN: on the real posts of bench/matcher 0.65 missed 3 of 30 matches,
-# 0.5 missed none, and both let the same 3 wrong ones through.
+# Lower than Jev's FITS_MIN: on the real posts of bench/matcher 0.65 misses 2 of 30 matches,
+# 0.5 misses 1, and both let the same 3 wrong ones through.
 SNAP_FITS_MIN = 0.5
+# Tuned on bench/matcher. With Jev's shorter query prompt Snap doubted an item sold inside a set: scissors in a
+# sewing kit got P(fits) 0.53 from the text and 0.32 "does_not_fit" from the photos.
+# This wording gives 0.95 and 0.79.
+SNAP_PROMPTS = Prompts(
+    author="The message author {author}",
+    query="The message fits this request, even if the item is one of several or part of a set: {query}",
+    unclear="not enough information to decide",
+)
 # USD, list prices from the docs.subq.ai models page; output is free. SubQ halves
 # both until 2026-12-27 23:59 PST, so spend recorded before then is overstated.
 PRICE_PER_M_INPUT = 0.04
@@ -88,6 +96,7 @@ class SubqDecider(SystemOneDecider):
     image_price_per_m_input = IMAGE_PRICE_PER_M_INPUT
     images = SUBQ_IMAGES
     max_questions = MAX_QUESTIONS
+    prompts = SNAP_PROMPTS
     fits_min = SNAP_FITS_MIN
 
     def __init__(self, client: AsyncTypeSafeClient, budget: Budget, model: str = MODEL) -> None:
