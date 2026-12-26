@@ -74,6 +74,7 @@ from barabot.domains.scraper.bot_scraper import BotScraper
 from barabot.domains.scraper.ingest import MessageIngest
 from barabot.domains.scraper.joiner import ChatJoiner
 from barabot.domains.scraper.mirror import MirrorJoiner, MirrorScraper, Source
+from barabot.domains.scraper.photo_cleanup import PhotoCleaner
 from barabot.domains.scraper.photos import PhotoDownloader
 from barabot.domains.scraper.service import joined_chat_ids, make_client
 
@@ -232,6 +233,8 @@ def _build_services(
         ),
     ]
     services.append(NewUsersReporter(cfg.db_path))
+    services.append(PhotoCleaner(cfg.media_dir, backfill_hours=cfg.backfill_hours))
+    services.append(durable.WorkflowPruner())
     if cfg.stats_interval_minutes:
         services.append(StatsReporter(cfg.db_path, budget, interval_seconds=cfg.stats_interval_minutes * 60))
     return services
